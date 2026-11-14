@@ -214,9 +214,12 @@ void App::romReady() {
   music.setMsu(msuBase, narrow(msuLoaded), cfg.msuVolume / 100.0f);  // (the Music Player plays the pack too)
   achNewRun(cfg.achievements);
   applyConfig();
-  if (!test.on && test.runSeconds <= 0)
+  if (!test.on && test.runSeconds <= 0) {
+    // (the cards' previews, kept from one run to the next: see Launcher::setCacheDir)
+    launcher.setCacheDir(saveDir);
     launcher.setRom(&romData, narrow(romPath.substr(romPath.find_last_of(L"\\/") + 1)), romExact, snes->sram,
                     sizeof(snes->sram));
+  }
   if (!romExact) logf("ROM is not the USA dump (CRC differs): running it anyway");
 }
 
@@ -1122,6 +1125,24 @@ void App::achAward(const std::string& id) {
   if (const AchievementDef* d = findAchievement(id)) menu.achievement(d->name, d->desc);
   achCheckCollection();
   achStore.save();
+  if (cfg.achCsv) achSaveCsv();
+}
+
+// Where the spreadsheet goes: an "achievements" folder next to the settings
+// (Android: the app's files folder, reachable over USB).
+std::wstring App::achCsvDir() const { return pathJoin(pathDir(shotDir), L"achievements"); }
+
+// Save CSV on: achievements.csv again, now that another one is in it. The
+// badges were written when it was switched on and don't change (they are
+// written again here only if the folder went away, a fresh install's settings
+// copied over, say).
+void App::achSaveCsv() {
+  const std::wstring dir = achCsvDir();
+  std::string err;
+  std::vector<std::wstring> names;
+  const bool haveBadges = listFiles(pathJoin(dir, L"icons"), names) && !names.empty();
+  if (!(haveBadges ? exportAchievementsCsv(dir, achStore, &err) : exportAchievements(dir, achStore, &err)))
+    logf("achievements: %s", err.c_str());
 }
 
 // All-Star (finish all four games) and Completionist (everything else).
@@ -1173,23 +1194,31 @@ std::shared_ptr<MenuPage> App::pageAchievements() {
   p->rebuild = [this](MenuPage& pg) {
     pg.items.clear();
     pg.items.push_back(achievementsSwitch());
-    pg.items.push_back(MenuItem::action("Export to CSV", [this]() {
-      // (Windows / Linux: next to the settings; Android: where screenshots go, reachable over USB)
-      const std::wstring dir = pathJoin(pathDir(shotDir), L"achievements export");
-      std::string err;
-      if (!exportAchievements(dir, achStore, &err)) {
-        menu.notify("Export failed: " + err, 5.0f);
-        return;
-      }
-      logf("achievements exported to %s", narrow(dir).c_str());
+    // Save CSV: a switch, so the spreadsheet follows along as they're earned.
+    pg.items.push_back(MenuItem::toggle(
+        "Save CSV", [this]() { return cfg.achCsv ? 1 : 0; },
+        [this](int v) {
+          cfg.achCsv = v != 0;
+          cfg.save(configPath);
+          if (!v) return;
+          // (written now, badges and all; from here on only the CSV changes)
+          const std::wstring dir = achCsvDir();
+          std::string err;
+          if (!exportAchievements(dir, achStore, &err)) {
+            menu.notify("Couldn't save the CSV: " + err, 5.0f);
+            return;
+          }
+          logf("achievements saved to %s", narrow(dir).c_str());
 #ifdef __ANDROID__
-      menu.notify("Exported to Android/data/com.darhkfox.allstars/files/achievements export", 6.0f);
+          menu.notify("Saving to Android/data/com.darhkfox.allstars/files/achievements", 6.0f);
 #else
-      openFolder(dir);
-      menu.notify("Achievements exported: achievements.csv and icons", 4.0f);
+          menu.notify("Saving achievements.csv as you earn them", 4.0f);
 #endif
-    }, "Writes achievements.csv (ID, title, description, points, trophy, hidden, progress, unlocked and when, "
-       "icons) and an icons folder, earned and locked, for tools such as PlayniteAchievements' spreadsheet import."));
+        },
+        "While on, achievements.csv (ID, title, description, points, trophy, hidden, progress, unlocked and "
+        "when, icons) and an icons folder are written to the achievements folder next to the settings, and the "
+        "CSV is written again each time one is earned, for tools such as PlayniteAchievements' spreadsheet "
+        "import."));
     // the running game's first
     GameId order[4] = {GameId::SMB1, GameId::SMBLL, GameId::SMB2, GameId::SMB3};
     GameId cur = inLauncher || !game ? Launcher::cardGame(launcher.card()) : game->current();
@@ -1850,8 +1879,10 @@ void App::frame(double dt, int gameFrames) {
       // (Of the frames a pass runs, only the last is drawn: a device that
       // falls behind (a Galaxy A12: 30 fps, the sound stuttering) runs two a
       // pass, and drawing is most of a frame's work. The game keeps its speed
-      // and its sound; the picture changes less often. Fast forward too.)
-      snes->ppu.skipRender = !loading && i < runs - 1;
+      // and its sound; the picture changes less often. Fast forward too. And
+      // a level's load, drawn nothing of (the picture faded to black): it ran
+      // at a tenth of its speed, a second's wait turning into ten.)
+      snes->ppu.skipRender = i < runs - 1;
       game->beforeFrame();
       snes->runFrame();
       game->afterFrame();
@@ -1868,6 +1899,18 @@ void App::frame(double dt, int gameFrames) {
       if (pendingSave >= 0 && !game->coopMidTurn()) saveState(pendingSave);
       if (cfg.rewind && !achLocked() && !loading && !game->coopMidTurn() && (++rewindCount & 1) == 0)
         rewind.push(snes->saveState());
+    }
+    // (The load drew nothing of itself, its picture faded to black: one of
+    // where it got to, or the screen would show what was up before it - the
+    // last game's picture - for a refresh.)
+    if (loading && !game->levelLoading()) {
+      snes->ppu.skipRender = false;
+      game->beforeFrame();
+      snes->runFrame();
+      game->afterFrame();
+      audioBuf.clear();
+      snes->takeAudio(audioBuf);
+      fpsFrames++;
     }
     snes->ppu.skipRender = false;
     achFrame();
