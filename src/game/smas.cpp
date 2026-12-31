@@ -161,6 +161,7 @@ void SmasGame::beforeFrame() {
   // slow busy scenes down; one player keeps the console's own timing)
   snes_.setCpuFast(coop && (game_ == GameId::SMB1 || game_ == GameId::SMBLL || game_ == GameId::SMB3));
   if (Smb1Engine* e = engine()) {
+    e->castleTiming = castleTiming;
     e->frameStart(reqExt_, enemyRange, hudAnchor);
     extL_ = e->extL();
     extR_ = e->extR();
@@ -1043,7 +1044,11 @@ void SmasGame::driveLaunch() {
   };
   switch (warp_.stage) {
     case 0:
-      if (game_ != GameId::Menu) snes_.reset(false);
+      // (From the menu too, unless it's only just switched on: a game's file
+      // panel looks like the game select here, without its cursor. Left at
+      // one, SMB3's say, the next game asked for was never reached and SMB3's
+      // files came up again (found by Fileover, #41).)
+      if (game_ != GameId::Menu || snes_.frameCount() > 1) snes_.reset(false);
       next(1);
       break;
     case 1:  // wait for the title or the carousel to settle

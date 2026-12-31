@@ -78,7 +78,7 @@ struct Config {
   bool hudAnchor = true;
   bool dimWrap = true;         // SMB2: dim the margins of areas that wrap round
   int pillarbox = 1;           // 0 black, 1 blurred game, 2 dark frame
-  int widescreenEnemies = 1;   // 1 = enemies active in full view
+  int widescreenEnemies = 1;   // 1 = enemies active in full view, 2 = but not in SMB1 / LL castles
   bool coop = false;           // SMB1, LL, SMB3: two players at once, Luigi on controller 2
   bool coopBubbles = true;     // co-op: one left behind (or back after a death, or asking: L / R) floats to the other in a bubble
   bool coopDouble = false;     // co-op: a block's power-up comes out twice, one for each brother

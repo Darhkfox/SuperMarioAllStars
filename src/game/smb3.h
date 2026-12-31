@@ -421,6 +421,7 @@ private:
   std::map<uint32_t, uint8_t> original_;
   // warp
   int warpStage_ = 0, warpTimer_ = 0, warpWorld_ = 0, warpLevel_ = 0;
+  int warpFileWorld_ = -1;  // ($7FFF02 as it was: see updateWarp)
   int swapPending_ = 0;  // level select's airship / Bowser's castle (its code): swapped in as a panel's level loads (see onExec)
   bool heldMirror_[2] = {};  // past this end: the held screen turned round (see startFrameView)
   int swapWait_ = 0;     // ... frames since (it lapses: see updateWarp)

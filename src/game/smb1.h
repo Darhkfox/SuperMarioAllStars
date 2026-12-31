@@ -14,6 +14,7 @@ public:
   // bankLo/bankHi: ROM banks searched for the title's code.
   Smb1Engine(Snes& snes, uint8_t bankLo, uint8_t bankHi);
   bool ok() const { return ok_; }
+  bool castleTiming = false;  // Widescreen Enemies active, but not in the castles: the console's timing there
 
   // Called once per frame before emulation. `want` = requested symmetric
   // margin; `active` = extend enemy activity to the full view.

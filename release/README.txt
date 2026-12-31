@@ -1,5 +1,5 @@
 SUPER MARIO ALL-STARS - PC, STEAM DECK, MAC & ANDROID PORT
-Version 1.2
+Version 1.2.1
 
 A native Windows, Linux (Steam Deck), macOS and Android version of Super Mario
 All-Stars (SNES), with true widescreen, simultaneous two-player co-op, a
@@ -112,7 +112,8 @@ Requirements: Android 6.0 or later, 64-bit phone or tablet.
    (Or copy the ROM with a computer into
     Android/data/com.darhkfox.allstars/files, or a "roms" folder there.)
    Super Mario World: pick "Super Mario World (USA).sfc" together with it in
-   the file picker, or copy it into the same folder with a computer.
+   the file picker, or turn it on later under Options > Launcher > Super Mario
+   World, which asks for the file.
 
 Saves, states and settings are kept in the app's own storage. Screenshots go to
 Android/data/com.darhkfox.allstars/files/screenshots. Leaving the app saves your
@@ -289,8 +290,10 @@ not stretched (Menu > Options > Display > Aspect Ratio; "Auto" fills your
 display). The status bars move to the screen edges.
 
   Widescreen Enemies: "Active In Full View" (enemies come in from the edges of
-  the wide picture and are active across it) or "Original Timing" (enemies
-  behave exactly as in the 4:3 original).
+  the wide picture and are active across it), "Original Timing" (enemies
+  behave exactly as in the 4:3 original) or "Active Except Castles" (active,
+  but the castles of Super Mario Bros. and The Lost Levels keep the original
+  timing, so their firebars can be run past as you remember).
 
 Some full-screen scenes (world maps, boss rooms, some rooms) stay 4:3 or are
 shown centred, as they were designed as a single screen.

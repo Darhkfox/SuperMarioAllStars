@@ -17,7 +17,7 @@
 #include "core/png.h"
 
 const wchar_t* kAppTitle = kSmwOnly ? L"Super Mario World" : L"Super Mario All-Stars";
-const char* kAppVersion = kSmwOnly ? "1.0" : "1.2";  // (Super Mario World on its own: its own numbering)
+const char* kAppVersion = kSmwOnly ? "1.0" : "1.2.1";  // (Super Mario World on its own: its own numbering)
 namespace {
 const char* kExpectedTitle = "SUPER MARIO ALL_STARS";
 constexpr uint32_t kKnownCrc = 0x925637c7;  // Super Mario All-Stars (USA)
@@ -124,10 +124,13 @@ void App::setSmwEnabled(bool on) {
       if (!test.on && test.runSeconds <= 0 && !smwActive)
         launcher.setSmwRom(&smwRomData, narrow(smwRomPath.substr(smwRomPath.find_last_of(L"\\/") + 1)), smwExact,
                            sram.data(), sram.size());
-      menu.notify("Super Mario World added to the launcher");
+      menu.notify(kSmwOnly ? "Super Mario World ROM found" : "Super Mario World added to the launcher");
     } else {
-#if defined(_WIN32) || defined(__ANDROID__)
+#if defined(_WIN32)
       menu.notify("Super Mario World ROM not found - put Super Mario World (USA).sfc in the game folder", 5.0f);
+#elif defined(__ANDROID__)
+      pickForSmw = !kSmwOnly;
+      pickRom();
 #else
       menu.notify("Choose your Super Mario World (USA).sfc (or drop it on this window)", 5.0f);
       pickRom();
@@ -149,6 +152,12 @@ void App::setSmwEnabled(bool on) {
 bool App::startSmw() {
   if (smwRomData.empty()) loadSmwRom();  // (not looked for yet: asked for at the start)
   if (smwRomData.empty()) {
+#ifndef _WIN32
+    if (kSmwOnly) {  // (its card without the ROM, pressed: the picker, as All-Stars' cards)
+      pickRom();
+      return false;
+    }
+#endif
     menu.notify("Super Mario World ROM not found");
     return false;
   }
@@ -445,7 +454,6 @@ void App::applyUpdateTag(const std::string& tag) {
 }
 
 void App::updateTick() {
-  if (kSmwOnly) return;  // (on its own: not released on GitHub yet; All-Stars' releases aren't its)
   if (!updateStarted) {
     updateStarted = true;
     checkForUpdate(false);
@@ -835,6 +843,7 @@ void App::applyConfig() {
     game->smwBubble = cfg.coopBubbles;
     game->smwDouble = cfg.coopDouble;
     game->enemyRange = cfg.widescreenEnemies != 0;
+    game->castleTiming = cfg.widescreenEnemies == 2;
     game->setNesBrickBounce(cfg.nesBrickBounce);
     game->coop = cfg.coop;
     game->coopBubbles = cfg.coopBubbles;
@@ -1209,11 +1218,17 @@ std::shared_ptr<MenuPage> App::pageMain() {
     ch.valueText = locked;
     pg.items.push_back(ch);
     MenuItem ac = MenuItem::submenu("Achievements", [this]() { menu.push(pageAchievements()); },
-                                    "Every game's achievements, and what you have earned.");
+                                    kSmwOnly ? "Super Mario World's achievements, and what you have earned."
+                                             : "Every game's achievements, and what you have earned.");
     ac.valueText = [this]() {
-      int got = 0;
-      for (const AchievementDef& d : achievementDefs()) got += achStore.unlocked(d.id) ? 1 : 0;
-      return std::to_string(got) + " / " + std::to_string((int)achievementDefs().size());
+      int got = 0, total = 0;
+      for (const AchievementDef& d : achievementDefs()) {
+        // (those the Achievements page lists: Super Mario World's alone on its own, left out while it's off)
+        if (d.game == GameId::SMW ? !smwShown() : kSmwOnly) continue;
+        total++;
+        got += achStore.unlocked(d.id) ? 1 : 0;
+      }
+      return std::to_string(got) + " / " + std::to_string(total);
     };
     pg.items.push_back(ac);
     if (!smw) {
@@ -1294,11 +1309,23 @@ std::shared_ptr<MenuPage> App::pageOptions() {
         "Super Mario All-Stars: one card, the cartridge's own title and game select. The Four Games: a card "
         "for each, straight to its save files."));
     if (!kSmwOnly) pg.items.push_back(MenuItem::toggle(
-        "Super Mario World", [this]() { return cfg.smwEnabled > 0 ? 1 : 0; },
+        "Super Mario World",
+        [this]() {
+#ifndef _WIN32
+          // (on without its ROM, as 1.2 on Android left it: shown off, so pressing it asks for the file)
+          if (smwRomData.empty()) return 0;
+#endif
+          return cfg.smwEnabled > 0 ? 1 : 0;
+        },
         [this](int v) { setSmwEnabled(v != 0); },
         "Super Mario World beside the All-Stars games: its card in the launcher, its achievements and its options. "
+#ifdef _WIN32
         "It needs its own ROM, Super Mario World (USA).sfc (CRC32 B19ED489, 512 KB), in the game folder or a "
         "\"roms\" folder. Off: it's left out everywhere and isn't looked for."));
+#else
+        "It needs its own ROM, Super Mario World (USA).sfc (CRC32 B19ED489, 512 KB): switching it on asks for the "
+        "file if it isn't there yet. Off: it's left out everywhere and isn't looked for."));
+#endif
     // The player's own covers and background (none come with the game).
 #ifdef __ANDROID__
     const std::string where = "Choose each picture below (PNG or JPG).";
@@ -1348,7 +1375,6 @@ std::shared_ptr<MenuPage> App::pageOptions() {
     }, "Where your covers and background go. After adding pictures, switch Game Covers (or Custom Background) "
        "off and on again to read them."));
 #endif
-    if (!kSmwOnly) {  // (on its own: no update check, see updateTick)
     pg.items.push_back(MenuItem::header("Updates"));
     pg.items.push_back(MenuItem::toggle(
         "Check for Updates", [this]() { return cfg.checkUpdates ? 1 : 0; },
@@ -1372,7 +1398,6 @@ std::shared_ptr<MenuPage> App::pageOptions() {
         menu.notify("Checking for updates...", 2.0f);
         menu.refresh();
       }, std::string("Looks up the latest release on GitHub now. This is version ") + kAppVersion + "."));
-    }
     }
     pg.items.push_back(MenuItem::header("Gameplay"));
     if (!kSmwOnly) pg.items.push_back(MenuItem::toggle(
@@ -1622,7 +1647,7 @@ std::shared_ptr<MenuPage> App::pageAchievements() {
       }
       logf("achievements exported to %s", narrow(dir).c_str());
 #ifdef __ANDROID__
-      menu.notify("Exported to Android/data/com.darhkfox.allstars/files/achievements export", 6.0f);
+      menu.notify(std::string("Exported to Android/data/") + kAndroidId + "/files/achievements export", 6.0f);
 #else
       openFolder(dir);
       menu.notify("Achievements exported: achievements.csv and icons", 4.0f);
@@ -1824,14 +1849,19 @@ std::shared_ptr<MenuPage> App::pageDisplay() {
                                         "SMB2's climbing areas, SMB3's vertical areas and its battle game wrap round "
                                         "at the edges of the 4:3 picture: dim the widescreen sides there, so it's "
                                         "clear where the play space ends."));
-    pg.items.push_back(MenuItem::choice("Widescreen Enemies", {"Original Timing", "Active In Full View"},
-                                        [this]() { return cfg.widescreenEnemies; },
+    std::vector<std::string> wideEnemies = {"Original Timing", "Active In Full View"};
+    if (!kSmwOnly) wideEnemies.push_back("Active Except Castles");
+    pg.items.push_back(MenuItem::choice("Widescreen Enemies", wideEnemies,
+                                        [this]() { return kSmwOnly ? std::min(cfg.widescreenEnemies, 1) : cfg.widescreenEnemies; },
                                         [this](int v) {
                                           cfg.widescreenEnemies = v;
                                           applyConfig();
                                         },
-                                        "Active: enemies spawn at the edge of the wide view and behave normally "
-                                        "there. Original: identical to the 4:3 game."));
+                                        kSmwOnly ? "Active: enemies spawn at the edge of the wide view and behave normally "
+                                                   "there. Original: identical to the 4:3 game."
+                                                 : "Active: enemies spawn at the edge of the wide view and behave normally "
+                                                   "there. Original: identical to the 4:3 game. Active Except Castles: "
+                                                   "firebars keep the original timing in SMB1's and The Lost Levels' castles."));
     pg.items.push_back(MenuItem::choice("Side Borders", {"Black", "Blurred Game", "Dark Frame"},
                                         [this]() { return cfg.pillarbox; }, [this](int v) { cfg.pillarbox = v; },
                                         "What fills the screen where the game has nothing to show (menus, 4:3)."));
@@ -2367,9 +2397,16 @@ void App::frame(double dt, int gameFrames) {
     bool loading = game->levelLoading();
     int runs = loading ? 1000 : gameFrames * (fastForward ? 4 : 1);
     auto start = std::chrono::steady_clock::now();
+    // (Nothing of a load is drawn: it's black, and drawing took most of its
+    // time (Fileover, #39). Once it's there one more frame is, a normal one,
+    // or the picture from before the load would show for a moment.)
+    bool there = false;
     for (int i = 0; i < runs; i++) {
-      if (loading && (!game->levelLoading() || std::chrono::steady_clock::now() - start > std::chrono::milliseconds(12)))
-        break;
+      if (loading) {
+        if (there) break;
+        there = !game->levelLoading();
+        if (!there && std::chrono::steady_clock::now() - start > std::chrono::milliseconds(12)) break;
+      }
 #ifdef _WIN32
       if (at.on && at.padPos < at.pads.size() / 2) {  // (the recording mode's controllers)
         snes->input[0] = at.pads[2 * at.padPos];
@@ -2381,7 +2418,7 @@ void App::frame(double dt, int gameFrames) {
       // falls behind (a Galaxy A12: 30 fps, the sound stuttering) runs two a
       // pass, and drawing is most of a frame's work. The game keeps its speed
       // and its sound; the picture changes less often. Fast forward too.)
-      snes->ppu.skipRender = !loading && i < runs - 1;
+      snes->ppu.skipRender = loading ? !there : i < runs - 1;
       game->beforeFrame();
       snes->runFrame();
       game->afterFrame();
@@ -2392,7 +2429,7 @@ void App::frame(double dt, int gameFrames) {
       }
       audioBuf.clear();
       snes->takeAudio(audioBuf);
-      bool mute = (cfg.muteUnfocused && !focused) || fastForward || loading;
+      bool mute = (cfg.muteUnfocused && !focused) || fastForward || (loading && !there);
       if (!mute) audio.push(audioBuf.data(), audioBuf.size() / 2, Snes::kSampleRate);
       fpsFrames++;
       if (pendingSave >= 0 && !game->coopMidTurn()) saveState(pendingSave);

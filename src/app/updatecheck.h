@@ -6,12 +6,17 @@
 #include <atomic>
 #include <string>
 #include <thread>
+#include "app/edition.h"
 
 class UpdateCheck {
 public:
-  static constexpr const char* kApi = "https://api.github.com/repos/Darhkfox/SuperMarioAllStars/releases/latest";
+  // (Super Mario World on its own has a repository, and version numbers, of its own)
+  static constexpr const char* kApi =
+      kSmwOnly ? "https://api.github.com/repos/Darhkfox/SuperMarioWorld/releases/latest"
+               : "https://api.github.com/repos/Darhkfox/SuperMarioAllStars/releases/latest";
   static std::string pageFor(const std::string& tag) {
-    return "https://github.com/Darhkfox/SuperMarioAllStars/releases/tag/" + tag;
+    return std::string("https://github.com/Darhkfox/") + (kSmwOnly ? "SuperMarioWorld" : "SuperMarioAllStars") +
+           "/releases/tag/" + tag;
   }
 
   ~UpdateCheck();

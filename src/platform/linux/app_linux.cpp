@@ -3,7 +3,7 @@
 // the video, sound, input and touch layers are the Android build's
 // (platform/android: SDL and OpenGL ES 3), the application itself app/app.cpp.
 // Settings, saves and the ROM live in $XDG_DATA_HOME/SuperMarioAllStars
-// (~/.local/share/SuperMarioAllStars).
+// (~/.local/share/SuperMarioAllStars; Super Mario World on its own: SuperMarioWorld).
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 #include <unistd.h>
@@ -18,6 +18,7 @@
 #include <string>
 #include <thread>
 #include "app/app.h"
+#include "app/edition.h"
 #include "app/sys.h"
 #include "app/vkeys.h"
 #include "core/png.h"
@@ -57,7 +58,7 @@ std::string dataDir() {
   if (const char* x = getenv("XDG_DATA_HOME"); x && *x) base = x;
   else if (const char* h = getenv("HOME"); h && *h) base = std::string(h) + "/.local/share";
   else base = ".";
-  return base + "/SuperMarioAllStars";
+  return base + "/" + kDataName;
 }
 
 void makeDirs(const std::string& path) {  // (mkdir -p)
@@ -110,7 +111,7 @@ enum { kNoRom = 0, kAllStarsRom = 1, kWorldRom = 2 };
 int takeRom(const std::wstring& data, const std::string& path) {
   std::vector<uint8_t> d;
   if (path.empty() || !readAll(widenUtf8(path), d)) return kNoRom;
-  const int kind = isSmasRom(d, nullptr) ? kAllStarsRom : isSmwRomFile(d, nullptr) ? kWorldRom : kNoRom;
+  const int kind = !kSmwOnly && isSmasRom(d, nullptr) ? kAllStarsRom : isSmwRomFile(d, nullptr) ? kWorldRom : kNoRom;
   if (kind == kNoRom) return kNoRom;
   std::wstring dir = pathJoin(data, L"roms");
   makeDirs(narrowUtf8(dir));
@@ -172,15 +173,16 @@ void App::pickRom() {
   g_pickState = 1;
   if (window && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)) SDL_MinimizeWindow(window);
   std::thread([]() {
-    std::string r = runDialog(
-        "zenity --file-selection --multiple --separator='|' "
-        "--title='Choose the Super Mario All-Stars (USA) ROM (and Super Mario World, if you have it)' "
-        "--file-filter='SNES ROM | *.sfc *.smc *.SFC *.SMC' 2>/dev/null");
+    const std::string title = kSmwOnly
+                                  ? "'Choose the Super Mario World (USA) ROM' "
+                                  : "'Choose the Super Mario All-Stars (USA) ROM (and Super Mario World, if you have it)' ";
+    std::string r = runDialog(("zenity --file-selection --multiple --separator='|' --title=" + title +
+                               "--file-filter='SNES ROM | *.sfc *.smc *.SFC *.SMC' 2>/dev/null")
+                                  .c_str());
     if (r.empty())
-      r = runDialog(
-          "kdialog --multiple --separate-output "
-          "--title 'Choose the Super Mario All-Stars (USA) ROM (and Super Mario World, if you have it)' "
-          "--getopenfilename \"$HOME\" '*.sfc *.smc *.SFC *.SMC' 2>/dev/null");
+      r = runDialog(("kdialog --multiple --separate-output --title " + title +
+                     "--getopenfilename \"$HOME\" '*.sfc *.smc *.SFC *.SMC' 2>/dev/null")
+                        .c_str());
     std::lock_guard<std::mutex> lock(g_pickLock);
     g_picked = r;
     g_pickState = 2;
@@ -215,7 +217,9 @@ void App::pollPick() {
 // Mario World's switches the game on, if it was off for want of it.
 void App::romsTaken(int kinds) {
   if (kinds == kNoRom) {
-    menu.notify("That isn't the Super Mario All-Stars (USA) or Super Mario World (USA) ROM", 4.0f);
+    menu.notify(kSmwOnly ? "That isn't the Super Mario World (USA) ROM"
+                         : "That isn't the Super Mario All-Stars (USA) or Super Mario World (USA) ROM",
+                4.0f);
     return;
   }
   if (kinds & kAllStarsRom) {
@@ -265,7 +269,7 @@ bool App::init() {
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
   SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1");  // (the mouse taps the launcher and menus)
   SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
-  SDL_SetHint(SDL_HINT_APP_NAME, "Super Mario All-Stars");
+  SDL_SetHint(SDL_HINT_APP_NAME, kAppName);
   // Sound through PulseAudio first (on PipeWire systems, the Steam Deck's,
   // its PulseAudio side): a tester's crackling was far less that way than
   // through SDL's PipeWire output. SDL_AUDIODRIVER still overrides it.
@@ -278,14 +282,15 @@ bool App::init() {
   makeDirs(data);
   exeDir = widenUtf8(data);
   g_fontDir = programDir();
-  g_log = openFile(pathJoin(exeDir, L"smas_port.log"), "w");
+  g_log = openFile(pathJoin(exeDir, kLogFile), "w");
   logf("starting, data dir %s, program dir %s", data.c_str(), g_fontDir.c_str());
-  configPath = pathJoin(exeDir, L"smas_port.ini");
+  configPath = pathJoin(exeDir, kIniFile);
   saveDir = pathJoin(exeDir, L"saves");
   shotDir = pathJoin(exeDir, L"screenshots");
   makeDir(saveDir);
   makeDir(pathJoin(exeDir, L"roms"));
   if (!cfg.load(configPath)) cfg.save(configPath);
+  if (kSmwOnly) cfg.smwEnabled = 1;
   // (VSync as set: off, frames timed by the clock, see run. It was forced on
   // here, and saved back, issue #43.)
 
@@ -296,7 +301,7 @@ bool App::init() {
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
   const bool full = cfg.displayMode != DisplayMode::Windowed;
   int wh = 224 * std::clamp(cfg.windowScale, 2, 4);
-  window = SDL_CreateWindow("Super Mario All-Stars", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, wh * 16 / 9, wh,
+  window = SDL_CreateWindow(kAppName, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, wh * 16 / 9, wh,
                             SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
                                 (full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
   if (!window) {
@@ -305,7 +310,7 @@ bool App::init() {
   }
   if (!video.init(window)) {
     logf("video init failed: %s", SDL_GetError());
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Super Mario All-Stars",
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kAppName,
                              "OpenGL ES 3.0 could not be started (check your graphics drivers).", window);
     return false;
   }
@@ -319,13 +324,15 @@ bool App::init() {
   menu.touchUi = true;
   touchActive = false;
 
-  const bool haveRom = loadRom();
-  logf(haveRom ? "rom loaded: %s" : "rom not found%s", narrow(romPath).c_str());
+  const bool haveRom = !kSmwOnly && loadRom();  // (on its own: Super Mario World's alone)
+  if (kSmwOnly) loadSmwRom();
+  const std::wstring& found = kSmwOnly ? smwRomPath : romPath;
+  logf(!found.empty() ? "rom loaded: %s" : "rom not found%s", narrow(found).c_str());
   achStore.load(pathJoin(exeDir, L"achievements.ini"));
   launcher.setVersion(kAppVersion);
   launcher.setAllStarsOnly(cfg.launcherAllStars);
-  launcher.selectGame(Launcher::cardGame(cfg.lastGame));
-  playing = Launcher::cardGame(cfg.lastGame);
+  playing = kSmwOnly ? GameId::SMW : Launcher::cardGame(cfg.lastGame);
+  launcher.selectGame(playing);
   if (haveRom) romReady();
   applyConfig();
   inLauncher = true;

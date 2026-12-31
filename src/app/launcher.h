@@ -82,7 +82,7 @@ private:
   int drawTurn_ = 0;  // (whose turn it is of the cards not chosen to draw a picture: see runPreviews)
   Preview prev_[kSlots];
   bool haveRom_ = false, exact_ = true;
-  std::string romName_, version_ = "1.2";
+  std::string romName_, version_ = "1.2.1";
   const std::vector<uint8_t>* smwRom_ = nullptr;  // (Super Mario World's: kSmw's card)
   bool smwExact_ = true;
   std::string smwName_;

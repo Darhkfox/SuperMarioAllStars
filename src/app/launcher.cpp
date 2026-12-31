@@ -722,8 +722,17 @@ void Launcher::draw(Menu& menu, int w, int h) {
                                         "(.sfc or .smc, 2048 KB)."};
 #endif
       // (Super Mario World on its own: its card shows what it needs)
+#ifdef _WIN32
       if (isSmw) lines = {"Place Super Mario World (USA).sfc", "in the game folder or a \"roms\" folder",
                           "(CRC32 B19ED489, 512 KB)."};
+#elif defined(__APPLE__)
+      if (isSmw) lines = {"Click here to choose your ROM, or drop", "Super Mario World (USA).sfc", "on this window."};
+#elif !defined(__ANDROID__)
+      if (isSmw) lines = {"Click here to choose your ROM, or put", "Super Mario World (USA).sfc in a",
+                          "\"roms\" folder beside the game."};
+#else
+      if (isSmw) lines = {"Tap here to choose your", "Super Mario World (USA) ROM", "(.sfc or .smc, 512 KB)."};
+#endif
       float bw = 1.0f;
       for (const auto& l : lines) bw = std::max(bw, measure(l, fSmall, false));
       float hs = std::min(1.0f, pw * 0.9f / std::max(1.0f, measure(head, fTitle, true)));

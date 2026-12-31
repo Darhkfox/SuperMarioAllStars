@@ -115,6 +115,8 @@ struct App {
   bool touchActive = true;  // touch is the input in use (else a controller or keys)
   struct SDL_Window* window = nullptr;
   bool pickingRom = false;
+  bool hadSmwRom = false;  // (Android: Super Mario World's ROM was there before the picker opened)
+  bool pickForSmw = false;  // (Android: opened by switching Super Mario World on, off again without its ROM)
   void pickRom();   // the system file picker, the file copied into the app (see SmasActivity)
   void romsTaken(int kinds);  // (desktop Linux, macOS: ROMs copied in, used at once)
   void startChosen();         // (desktop Linux, macOS: startGame, at the start)

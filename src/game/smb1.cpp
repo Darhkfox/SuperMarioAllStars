@@ -665,6 +665,11 @@ void Smb1Engine::markExec() {
 }
 
 void Smb1Engine::frameStart(int want, bool active, bool hudAnchor) {
+  // (Castles with Original Timing, if chosen so: 1-4's firebars, awake as they
+  // come into the wide view, are met at another angle than on the console, and
+  // can't be run past (#48). By the level, 8-4's water room included; The Lost
+  // Levels' 9-4 isn't a castle.)
+  if (castleTiming && (ram(0x005c) == 3 || (ram(0x075c) == 3 && ram(0x075f) != 8))) active = false;
   hudAnchor_ = hudAnchor;
   pauseUp_ = (ram(0x0776) & 1) != 0;
   if (coopOk_) coopFrame();  // (co-op: see smb1coop.cpp)

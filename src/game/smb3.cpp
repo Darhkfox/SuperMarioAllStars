@@ -4572,6 +4572,7 @@ void Smb3Engine::requestWarp(int world, int level) {
   warpLevel_ = level;
   warpStage_ = 1;
   warpTimer_ = 0;
+  warpFileWorld_ = -1;
   message_.clear();
 }
 
@@ -4723,6 +4724,18 @@ void Smb3Engine::updateWarp() {
     warpStage_ = s;
     warpTimer_ = 0;
   };
+  // A saved file's map (its levels done, its Hammer Bros and other map
+  // objects) is put back over the new one ($20:81DC) when the world it's
+  // started in ($7FFB00) is the one it was saved in ($7FFF02), as the file
+  // menu lets an earlier world be chosen. Level select only changes the world
+  // number ($0727): World 8 had World 3's Hammer Bros and no tanks, with no
+  // way on (#45). For another world than the file's, no match for that check;
+  // nor for a file saved like that, told by map objects of another world.
+  uint8_t& fileWorld = snes_.wram[0x1ff02];
+  auto fileWorldBack = [&]() {
+    if (warpFileWorld_ >= 0) fileWorld = (uint8_t)warpFileWorld_;
+    warpFileWorld_ = -1;
+  };
   switch (warpStage_) {
     case 1:  // get to the 1P/2P menu on the title screen
       if (nmi == 0x20 && ram(0x00ac) == 3) {
@@ -4740,12 +4753,27 @@ void Smb3Engine::updateWarp() {
       // players' map positions by. Left at 0, the player came back at 0,0, off
       // the paths, and the level wasn't marked as cleared.)
       if (t == 0) snes_.wram[0x072b] = 0;
+      if (t == 0) {
+        bool fresh = snes_.wram[0x1fb00] != (uint8_t)warpWorld_;
+        // (The world's own objects: $21:E3BD, 9 a world. In the file: $7FFB20.
+        // 1, 2, 3 and 5 are the ones worlds start with; others come and go.)
+        const uint32_t p = 0x21e3bd + 2 * warpWorld_, own = 0x210000 | snes_.peek(p) | snes_.peek(p + 1) << 8;
+        for (int k = 0; k < 9; k++) {
+          const uint8_t id = snes_.wram[0x1fb20 + k];
+          if (id < 8 && (0x2e >> id & 1) && id != snes_.peek(own + k)) fresh = true;
+        }
+        if (fresh) {
+          warpFileWorld_ = fileWorld;
+          fileWorld = 0xff;
+        }
+      }
       if (t < 3) input_ = kPadStart;
       if (t < 45) snes_.wram[0x0727] = (uint8_t)warpWorld_;
       if (t > 45) next(3);
       break;
     case 3:  // wait for the map to be idle
       if (ts == 0 && nmi == 0xc0 && ram(0x0729) == 0x0d) {
+        fileWorldBack();
         if (t > 30) {
           if (warpLevel_ == 0) {
             warpStage_ = 0;

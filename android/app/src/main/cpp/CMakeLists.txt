@@ -56,6 +56,9 @@ add_library(main SHARED
   ${SRC}/platform/android/touch.cpp
 )
 set_target_properties(main PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+if(SMAS_SMW_ONLY)  # (Super Mario World on its own, see app/build.gradle)
+  target_compile_definitions(main PRIVATE SMAS_SMW_ONLY)
+endif()
 target_include_directories(main PRIVATE ${SRC} ${ROOT}/third_party/stb)
 # (the emulation core needs optimising even in debug builds to run at full speed)
 target_compile_options(main PRIVATE -O2 -Wno-unused-parameter -Wno-sign-compare)

@@ -243,7 +243,7 @@ bool Config::load(const std::wstring& path) {
   getb("display.hud_anchor", hudAnchor);
   getb("display.dim_wrap", dimWrap);
   geti("display.pillarbox", pillarbox, 0, 2);
-  geti("display.widescreen_enemies", widescreenEnemies, 0, 1);
+  geti("display.widescreen_enemies", widescreenEnemies, 0, 2);
   getb("game.coop", coop);
   getb("game.nes_brick_bounce", nesBrickBounce);
   getb("game.smb2_switch", smb2Switch);

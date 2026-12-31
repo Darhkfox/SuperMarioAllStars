@@ -21,6 +21,7 @@
 #include <set>
 #include <string>
 #include "app/app.h"
+#include "app/edition.h"
 #include "app/sys.h"
 #include "app/vkeys.h"
 #include "core/png.h"
@@ -69,7 +70,7 @@ std::string dataDir() {
   if (dirs.count > 0) base = dirs[0].fileSystemRepresentation;
   else if (const char* h = getenv("HOME"); h && *h) base = std::string(h) + "/Library/Application Support";
   else base = ".";
-  return base + "/SuperMarioAllStars";
+  return base + "/" + kDataName;
 }
 
 void makeDirs(const std::string& path) {  // (mkdir -p)
@@ -110,7 +111,7 @@ enum { kNoRom = 0, kAllStarsRom = 1, kWorldRom = 2 };
 int takeRom(const std::wstring& data, const std::string& path) {
   std::vector<uint8_t> d;
   if (path.empty() || !readAll(widenUtf8(path), d)) return kNoRom;
-  const int kind = isSmasRom(d, nullptr) ? kAllStarsRom : isSmwRomFile(d, nullptr) ? kWorldRom : kNoRom;
+  const int kind = !kSmwOnly && isSmasRom(d, nullptr) ? kAllStarsRom : isSmwRomFile(d, nullptr) ? kWorldRom : kNoRom;
   if (kind == kNoRom) return kNoRom;
   std::wstring dir = pathJoin(data, L"roms");
   makeDirs(narrowUtf8(dir));
@@ -172,7 +173,7 @@ void App::applySlang(bool force) {
     // (librashader's own errors are long: a short reason here, the whole of it in the log)
     std::string why = err.find("NotFound") != std::string::npos           ? "file not found"
                       : err.find("librashader.dylib") != std::string::npos ? err
-                                                                           : "it couldn't be compiled (see smas_port.log)";
+                                                                           : "it couldn't be compiled (see the log)";
     menu.notify("Shader " + narrow(pathName(full)) + " not loaded: " + why, 4.0f);
     cfg.slangPreset.clear();
     video.setSlang(L"", nullptr);
@@ -274,8 +275,9 @@ void App::pickRom() {
   pickingRom = true;
   g_pickState = 1;
   NSOpenPanel* panel = [NSOpenPanel openPanel];
-  panel.title = @"Choose the Super Mario All-Stars (USA) ROM";
-  panel.message = @"Choose the Super Mario All-Stars (USA) ROM (and Super Mario World, if you have it)";
+  panel.title = kSmwOnly ? @"Choose the Super Mario World (USA) ROM" : @"Choose the Super Mario All-Stars (USA) ROM";
+  panel.message = kSmwOnly ? @"Choose the Super Mario World (USA) ROM"
+                           : @"Choose the Super Mario All-Stars (USA) ROM (and Super Mario World, if you have it)";
   panel.canChooseDirectories = NO;
   panel.allowsMultipleSelection = YES;
   NSMutableArray<UTType*>* types = [NSMutableArray array];
@@ -310,7 +312,9 @@ void App::pollPick() {
 // Mario World's switches the game on, if it was off for want of it.
 void App::romsTaken(int kinds) {
   if (kinds == kNoRom) {
-    menu.notify("That isn't the Super Mario All-Stars (USA) or Super Mario World (USA) ROM", 4.0f);
+    menu.notify(kSmwOnly ? "That isn't the Super Mario World (USA) ROM"
+                         : "That isn't the Super Mario All-Stars (USA) or Super Mario World (USA) ROM",
+                4.0f);
     return;
   }
   if (kinds & kAllStarsRom) {
@@ -360,7 +364,7 @@ bool App::init() {
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
   SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1");  // (the mouse taps the launcher and menus)
   SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
-  SDL_SetHint(SDL_HINT_APP_NAME, "Super Mario All-Stars");
+  SDL_SetHint(SDL_HINT_APP_NAME, kAppName);
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) {
     fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
     return false;
@@ -369,19 +373,20 @@ bool App::init() {
   makeDirs(data);
   exeDir = widenUtf8(data);
   g_fontDir = resourceDir();
-  g_log = openFile(pathJoin(exeDir, L"smas_port.log"), "w");
+  g_log = openFile(pathJoin(exeDir, kLogFile), "w");
   logf("starting, data dir %s, resources %s", data.c_str(), g_fontDir.c_str());
-  configPath = pathJoin(exeDir, L"smas_port.ini");
+  configPath = pathJoin(exeDir, kIniFile);
   saveDir = pathJoin(exeDir, L"saves");
   shotDir = pathJoin(exeDir, L"screenshots");
   makeDir(saveDir);
   makeDir(pathJoin(exeDir, L"roms"));
   if (!cfg.load(configPath)) cfg.save(configPath);
+  if (kSmwOnly) cfg.smwEnabled = 1;
   // (VSync as set: off, frames timed by the clock, see run)
 
   const bool full = cfg.displayMode != DisplayMode::Windowed;
   int wh = 224 * std::clamp(cfg.windowScale, 2, 4);
-  window = SDL_CreateWindow("Super Mario All-Stars", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, wh * 16 / 9, wh,
+  window = SDL_CreateWindow(kAppName, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, wh * 16 / 9, wh,
                             SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
                                 (full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
   if (!window) {
@@ -390,7 +395,7 @@ bool App::init() {
   }
   if (!video.init(window)) {
     logf("video init failed: %s", SDL_GetError());
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Super Mario All-Stars", "Metal could not be started.", window);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kAppName, "Metal could not be started.", window);
     return false;
   }
   logf("video ok %dx%d", video.width(), video.height());
@@ -403,13 +408,15 @@ bool App::init() {
   menu.touchUi = true;
   touchActive = false;
 
-  const bool haveRom = loadRom();
-  logf(haveRom ? "rom loaded: %s" : "rom not found%s", narrow(romPath).c_str());
+  const bool haveRom = !kSmwOnly && loadRom();  // (on its own: Super Mario World's alone)
+  if (kSmwOnly) loadSmwRom();
+  const std::wstring& found = kSmwOnly ? smwRomPath : romPath;
+  logf(!found.empty() ? "rom loaded: %s" : "rom not found%s", narrow(found).c_str());
   achStore.load(pathJoin(exeDir, L"achievements.ini"));
   launcher.setVersion(kAppVersion);
   launcher.setAllStarsOnly(cfg.launcherAllStars);
-  launcher.selectGame(Launcher::cardGame(cfg.lastGame));
-  playing = Launcher::cardGame(cfg.lastGame);
+  playing = kSmwOnly ? GameId::SMW : Launcher::cardGame(cfg.lastGame);
+  launcher.selectGame(playing);
   if (haveRom) romReady();
   applyConfig();
   applySlang(true);

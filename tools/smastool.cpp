@@ -785,7 +785,8 @@ static void execLine(const std::string& line) {
   } else if (cmd == "enemies") {
     int e = 1;
     ss >> e;
-    g_game->enemyRange = e != 0;  // 0 = original timing, 1 = active in full view
+    g_game->enemyRange = e != 0;  // 0 = original timing, 1 = active in full view, 2 = but not in SMB1 / LL castles
+    g_game->castleTiming = e == 2;
   } else if (cmd == "camaddr") {
     std::string hi, lo;
     ss >> hi >> lo;

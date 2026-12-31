@@ -176,6 +176,8 @@ elseif(APPLE)
     MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/src/platform/macos/Info.plist.in
     MACOSX_BUNDLE_BUNDLE_NAME "Super Mario All-Stars"
     MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.darhkfox.supermarioallstars"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "1.2.1"
+    MACOSX_BUNDLE_BUNDLE_VERSION "1.2.1"
     XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES)
   set_source_files_properties(src/platform/macos/video_metal.mm src/platform/macos/slang_metal.mm
     src/platform/macos/app_macos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include "app/app.h"
+#include "app/edition.h"
 #include "app/sys.h"
 #include "app/vkeys.h"
 
@@ -124,6 +125,8 @@ bool App::findRom(std::wstring* out, RomCheck accept) {
 void App::pickRom() {
   if (pickingRom) return;
   pickingRom = true;
+  std::wstring p;
+  hadSmwRom = !smwRomData.empty() || findRom(&p, isSmwRomFile);
   callActivityVoid("pickRoms");
 }
 
@@ -134,10 +137,24 @@ void App::pollPick() {
   jint r = callActivityInt("pollPickResult");
   if (r == -1) return;
   pickingRom = false;
-  if (r <= 0) return;
-  romPoll = 0;
+  const bool forSmw = pickForSmw;
+  pickForSmw = false;
+  if (r <= 0) {
+    if (forSmw && smwRomData.empty()) setSmwEnabled(false);
+    return;
+  }
+  romPoll = smwPoll = 0;
+  const bool wantAllStars = !kSmwOnly && !snes, wantSmw = kSmwOnly || cfg.smwEnabled > 0;
   pollRom(0);
-  if (!snes) menu.notify("That isn't the Super Mario All-Stars ROM - see the game card", 4.0f);
+  // (Super Mario World's ROM picked while it was off for want of it: on, as on the other systems)
+  std::wstring p;
+  if (!hadSmwRom && smwRomData.empty() && findRom(&p, isSmwRomFile)) setSmwEnabled(true);
+  const bool gotSmw = !hadSmwRom && !smwRomData.empty();
+  if (forSmw && smwRomData.empty()) setSmwEnabled(false);
+  if (wantAllStars ? !snes && !gotSmw : wantSmw && smwRomData.empty())
+    menu.notify(std::string("That isn't the ") + (wantAllStars ? "Super Mario All-Stars" : "Super Mario World") +
+                    " (USA) ROM" + (wantAllStars || kSmwOnly ? " - see the game card" : ""),
+                4.0f);
 }
 
 // A cover or the background chosen with the system picker (copied into
@@ -200,16 +217,16 @@ bool App::init() {
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
-  window = SDL_CreateWindow("Super Mario All-Stars", 0, 0, 0, 0,
+  window = SDL_CreateWindow(kAppName, 0, 0, 0, 0,
                             SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI);
   if (!window) return false;
   setFrameRate(window);
 
   const char* internal = SDL_AndroidGetInternalStoragePath();
   exeDir = widenUtf8(internal ? internal : ".");
-  g_log = openFile(pathJoin(exeDir, L"smas_port.log"), "w");
+  g_log = openFile(pathJoin(exeDir, kLogFile), "w");
   logf("starting, data dir %s", narrow(exeDir).c_str());
-  configPath = pathJoin(exeDir, L"smas_port.ini");
+  configPath = pathJoin(exeDir, kIniFile);
   saveDir = pathJoin(exeDir, L"saves");
   const char* external = SDL_AndroidGetExternalStoragePath();
   shotDir = pathJoin(external ? widenUtf8(external) : exeDir, L"screenshots");
@@ -218,11 +235,12 @@ bool App::init() {
   makeDir(saveDir);
   makeDir(pathJoin(exeDir, L"roms"));
   if (!cfg.load(configPath)) cfg.save(configPath);
+  if (kSmwOnly) cfg.smwEnabled = 1;
   cfg.vsync = true;
 
   if (!video.init(window)) {
     logf("video init failed");
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Super Mario All-Stars", "OpenGL ES 3.0 could not be started.",
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kAppName, "OpenGL ES 3.0 could not be started.",
                              window);
     return false;
   }
@@ -232,15 +250,17 @@ bool App::init() {
   menu.setCanvas(video.canvas());
   menu.touchUi = true;
   menu.keysHint = L"Tap to choose      Drag to scroll      Back or \x2190 to go back";
-  launcher.setHint("Tap a game to choose it, again to play");
+  launcher.setHint(kSmwOnly ? "Tap the card to play" : "Tap a game to choose it, again to play");
 
-  const bool haveRom = loadRom();
-  logf(haveRom ? "rom loaded: %s" : "rom not found%s", narrow(romPath).c_str());
+  const bool haveRom = !kSmwOnly && loadRom();  // (on its own: Super Mario World's alone)
+  if (kSmwOnly) loadSmwRom();
+  const std::wstring& found = kSmwOnly ? smwRomPath : romPath;
+  logf(!found.empty() ? "rom loaded: %s" : "rom not found%s", narrow(found).c_str());
   achStore.load(pathJoin(exeDir, L"achievements.ini"));
   launcher.setVersion(kAppVersion);
   launcher.setAllStarsOnly(cfg.launcherAllStars);
-  launcher.selectGame(Launcher::cardGame(cfg.lastGame));
-  playing = Launcher::cardGame(cfg.lastGame);
+  playing = kSmwOnly ? GameId::SMW : Launcher::cardGame(cfg.lastGame);
+  launcher.selectGame(playing);
   if (haveRom) romReady();
   applyConfig();
   inLauncher = true;
