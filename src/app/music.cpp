@@ -1,3 +1,4 @@
+#include "app/edition.h"
 #include "app/music.h"
 #include <algorithm>
 #include <cmath>
@@ -97,12 +98,68 @@ const std::vector<MusicPlayer::Track> kSmb3Map = {
     {0x01, "Ending", true},
 };
 
+// Super Mario World (songs' numbers as the game sends them, $1DFB; each set
+// its own: the driver holds one at a time). Bowser's battle is 04 and 16, the
+// keyhole 0F and 10: the later numbers here, the ones its music packs have.
+const std::vector<MusicPlayer::Track> kSmwLevel = {
+    {0x02, "Overworld", true},
+    {0x01, "Athletic", true},
+    {0x03, "Underwater", true},
+    {0x06, "Underground", true},
+    {0x07, "Ghost House", true},
+    {0x08, "Castle", true},
+    {0x12, "Switch Palace & Bonus Game", true},
+    {0x05, "Boss Battle", true},
+    {0x0d, "Invincible", true},
+    {0x0e, "P-Switch", true},
+    {0x13, "Welcome to Dinosaur Land", false},
+    {0x0c, "Course Clear", false},
+    {0x11, "Course Clear: Iris Out", false},
+    {0x0b, "Boss Clear", false},
+    {0x15, "Egg Rescued", false},
+    {0x10, "Keyhole", false},
+    {0x14, "Bonus Game Clear", false},
+    {0x09, "Player Down", false},
+    {0x0a, "Game Over", false},
+    {0x16, "Bowser Battle", true},
+    {0x17, "Bowser Flies Off", false},
+    {0x1d, "Bowser Interlude", false},
+    {0x18, "Bowser Returns", false},
+    {0x19, "Bowser Battle: Second Round", true},
+    {0x1a, "Bowser Battle: Final Round", true},
+    {0x1b, "Bowser Defeated", false},
+    {0x1c, "Princess Rescued", false},
+};
+const std::vector<MusicPlayer::Track> kSmwMap = {
+    {0x01, "Title", true},
+    {0x03, "Yoshi's Island", true},
+    {0x02, "Overworld Map", true},
+    {0x04, "Vanilla Dome", true},
+    {0x06, "Forest of Illusion", true},
+    {0x07, "Valley of Bowser", true},
+    {0x05, "Star World", true},
+    {0x09, "Special Zone", true},
+    {0x08, "Valley of Bowser Appears", false},
+};
+const std::vector<MusicPlayer::Track> kSmwEnding = {
+    {0x09, "Staff Roll", false},
+    {0x0a, "The Yoshis Are Home", false},
+    {0x0b, "Cast List", false},
+    {0x0c, "The End", true},
+};
+const std::vector<MusicPlayer::Track> kNoTracks;
+// Its sound data in its ROM, streams as All-Stars': the driver ($0500, with
+// its effects and the maps' songs), the samples, and each set of songs (to
+// $1360).
+constexpr uint32_t kSmwDriver = 0x0e8000, kSmwSamples = 0x0f8000;
+constexpr uint32_t kSmwSongs[3] = {0x0eaed6, 0x0e98b1, 0x03e400};  // (courses, maps, ending)
+
 // ROM locations (LoROM) of the sound data streams: [len16][addr16][data]...
 // terminated by a zero length and a 16-bit exec address.
 constexpr uint32_t kBootA = 0x07fc00, kBootALen = 0x400;
 constexpr uint32_t kBootB = 0x3b8000, kBootBLen = 0x8000;
 constexpr uint32_t kSamples = 0x0b8000;
-const uint32_t kSongBlocks[MusicPlayer::kBankCount] = {0, 0x1f8000, 0x1fc000, 0x0c8000, 0x07c000};
+const uint32_t kSongBlocks[MusicPlayer::kSmasBanks] = {0, 0x1f8000, 0x1fc000, 0x0c8000, 0x07c000};
 
 size_t romOffset(uint32_t snesAdr) { return (size_t)((snesAdr >> 16) & 0x7f) * 0x8000 + (snesAdr & 0x7fff); }
 
@@ -130,12 +187,17 @@ const char* MusicPlayer::bankName(int bank) {
     case kBankSmb2: return "Super Mario Bros. 2";
     case kBankSmb3Level: return "Super Mario Bros. 3: Courses";
     case kBankSmb3Map: return "Super Mario Bros. 3: World Maps";
+    case kBankSmwLevel: return "Super Mario World: Courses";
+    case kBankSmwMap: return "Super Mario World: Title & Maps";
+    case kBankSmwEnding: return "Super Mario World: Ending";
+    case kBankSmwPack: return "Super Mario World: Music Pack Extras";
   }
   return "?";
 }
 
 static const char* shortBankName(int bank) {
-  static const char* kShort[] = {"All-Stars Menu", "SMB1 & Lost Levels", "SMB2", "SMB3 Courses", "SMB3 World Maps"};
+  static const char* kShort[] = {"All-Stars Menu", "SMB1 & Lost Levels", "SMB2", "SMB3 Courses", "SMB3 World Maps",
+                                 "SMW Courses", "SMW Title & Maps", "SMW Ending", "SMW Pack Extras"};
   return kShort[std::clamp(bank, 0, (int)MusicPlayer::kBankCount - 1)];
 }
 
@@ -145,12 +207,82 @@ const std::vector<MusicPlayer::Track>& MusicPlayer::tracks(int bank) {
     case kBankSmb2: return kSmb2;
     case kBankSmb3Level: return kSmb3Level;
     case kBankSmb3Map: return kSmb3Map;
+    case kBankSmwLevel: return kSmwLevel;
+    case kBankSmwMap: return kSmwMap;
+    case kBankSmwEnding: return kSmwEnding;
+    case kBankSmwPack: return kNoTracks;  // (the pack's: see listOf)
     default: return kSmb1;
   }
 }
 
+const std::vector<MusicPlayer::Track>& MusicPlayer::listOf(int bank) const {
+  return bank == kBankSmwPack ? smwPack_ : tracks(bank);
+}
+
+// (Super Mario World's collections: with its ROM; the pack's with tracks to show)
+bool MusicPlayer::bankShown(int bank) const {
+  if (bank < kBankSmwLevel) return !kSmwOnly;  // (Super Mario World on its own: no All-Stars ROM)
+  if (!smwRom_ || smwRom_->empty()) return false;
+  return bank != kBankSmwPack || !smwPack_.empty();
+}
+
+void MusicPlayer::showBank(int bank) {
+  if (bank < 0 || bank >= kBankCount || !bankShown(bank) || bank == curBank_) return;
+  stop();
+  curBank_ = bank;
+}
+
+void MusicPlayer::setSmwRom(const std::vector<uint8_t>* rom) {
+  if (rom == smwRom_) return;
+  if (loadedBank_ >= kBankSmwLevel) {
+    stop();
+    driverRunning_ = false;
+  }
+  smwRom_ = rom;
+  for (int b = kBankSmwLevel; b < kBankCount; b++) aram_[b].clear();
+  if (!bankShown(curBank_)) curBank_ = kBankSmb1;
+}
+
+void MusicPlayer::setSmwMsu(const std::wstring& base, const std::string& name, float gain,
+                            const std::vector<std::pair<std::string, int>>& levels) {
+  if (curBank_ >= kBankSmwLevel) stop();
+  smwMsu_.reset();
+  smwMsuName_ = name;
+  smwPack_.clear();
+  smwPackNames_.clear();
+  if (!base.empty()) {
+    smwMsu_ = std::make_unique<Msu1>();
+    smwMsu_->open(base);
+    smwMsu_->setGain(gain);
+    // What the pack has besides the game's songs, as its patch numbers them:
+    // a level's own theme (74 + the level), the second player's fanfares (a
+    // song's number + 33), the main map by region (47, 48, 51, 52).
+    auto has = [&](int t) {
+      smwMsu_->write(0x2004, (uint8_t)t);
+      smwMsu_->write(0x2005, (uint8_t)(t >> 8));
+      return !(smwMsu_->read(0x2000) & 0x08);
+    };
+    auto add = [&](int t, const std::string& n, bool loops) {
+      if (t < 1 || t > 255 || !has(t)) return;
+      smwPackNames_.push_back(n);
+      smwPack_.push_back({(uint8_t)t, smwPackNames_.back().c_str(), loops});
+    };
+    for (const auto& lv : levels) add(74 + lv.second, lv.first, true);
+    static const struct { int t; const char* n; } kMaps[] = {
+        {47, "Overworld Map: North"}, {51, "Overworld Map: North-East"},
+        {48, "Overworld Map: Centre"}, {52, "Overworld Map: South"}};
+    for (const auto& m : kMaps) add(m.t, m.n, true);
+    static const int kLuigi[] = {0x09, 0x0a, 0x0c, 0x0b, 0x11, 0x10, 0x14, 0x0d, 0x1b, 0x1c};
+    for (int id : kLuigi)
+      for (const Track& t : kSmwLevel)
+        if (t.id == id) add(id + 33, std::string(t.name) + " (Luigi)", t.loops);
+    smwMsu_->write(0x2007, 0);
+  }
+  if (!bankShown(curBank_)) curBank_ = kBankSmwLevel;
+}
+
 int MusicPlayer::maxMusicId(int bank) {
-  static const int kMax[kBankCount] = {0x02, 0x15, 0x13, 0x18, 0x10};
+  static const int kMax[kBankCount] = {0x02, 0x15, 0x13, 0x18, 0x10, 0x1d, 0x09, 0x0c, 0x1d};
   return kMax[std::clamp(bank, 0, kBankCount - 1)];
 }
 
@@ -168,6 +300,35 @@ void MusicPlayer::shutdown() { stop(); }
 // boot stream, the main sample set, then the bank's song block at $C000.
 bool MusicPlayer::buildAram(int bank) {
   if (!aram_[bank].empty()) return true;
+  if (bank >= kBankSmwLevel) {
+    // Super Mario World, from its ROM (a copier header skipped): the driver's
+    // stream, the samples', the set's songs over the maps' the driver came
+    // with. (The pack's extras: the courses' set, for its clock - see playId.)
+    if (!smwRom_ || smwRom_->empty()) return false;
+    const std::vector<uint8_t>& sr = *smwRom_;
+    const size_t head = (sr.size() & 0x3ff) == 0x200 ? 0x200 : 0;
+    std::vector<uint8_t> ram(0x10000, 0);
+    bool driver = false, songs = false;
+    auto load = [&](uint32_t adr) {
+      const size_t o = head + romOffset(adr);
+      if (o >= sr.size()) return;
+      const std::vector<uint8_t> s(sr.begin() + o, sr.begin() + std::min(sr.size(), o + 0x8000));
+      walkStream(s, 0, [&](uint16_t a, const uint8_t* d, size_t n) {
+        if (a + n > 0x10000) return;
+        memcpy(&ram[a], d, n);
+        driver = driver || a == 0x0500;
+        songs = songs || a == 0x1360;
+      });
+    };
+    load(kSmwDriver);
+    load(kSmwSamples);
+    songs = false;
+    load(kSmwSongs[bank == kBankSmwMap ? 1 : bank == kBankSmwEnding ? 2 : 0]);
+    if (!driver || !songs) return false;
+    aram_[bank] = std::move(ram);
+    return true;
+  }
+  if (!snes_) return false;
   const std::vector<uint8_t>& rom = snes_->rom;
   auto slice = [&](uint32_t adr, size_t len) {
     size_t o = romOffset(adr);
@@ -203,6 +364,10 @@ bool MusicPlayer::buildAram(int bank) {
 }
 
 bool MusicPlayer::startDriver(int bank) {
+  if (!apu_) {
+    apu_ = std::make_unique<Apu>();
+    apu_->generateAudio = true;
+  }
   if (!buildAram(bank)) return false;
   apu_->reset(true);
   memcpy(apu_->ram, aram_[bank].data(), 0x10000);
@@ -219,8 +384,8 @@ bool MusicPlayer::startDriver(int bank) {
 void MusicPlayer::runApu(double seconds, bool output) {
   spcTime_ += seconds * kSpcHz;
   apu_->runTo((uint64_t)spcTime_);
-  if (msuOn_ && msu_ && !apu_->samples.empty()) {
-    msu_->mix(apu_->samples.data(), apu_->samples.size() / 2, 32040.0);
+  if (msuOn_ && chip_ && !apu_->samples.empty()) {
+    chip_->mix(apu_->samples.data(), apu_->samples.size() / 2, 32040.0);
     // (the bars: the pack's sound has no voices, so eight slices of its level)
     const size_t frames = apu_->samples.size() / 2;
     for (int v = 0; v < 8; v++) {
@@ -252,7 +417,12 @@ void MusicPlayer::setMsu(const std::wstring& base, const std::string& name, floa
 }
 
 void MusicPlayer::playId(int bank, uint8_t id, int trackIndex) {
-  if (loadedBank_ != bank || !driverRunning_) {
+  // (Super Mario World's driver: started anew for each song - the one before
+  // stopped with it, a pack's song with none under it)
+  const bool smw = bank >= kBankSmwLevel;
+  if (smw || loadedBank_ != bank || !driverRunning_) {
+    if (msuOn_ && chip_) chip_->write(0x2007, 0);
+    msuOn_ = false;
     if (!startDriver(bank)) return;
   }
   curBank_ = bank;
@@ -262,33 +432,43 @@ void MusicPlayer::playId(int bank, uint8_t id, int trackIndex) {
   // game's place in the packs' numbering (as the MSU-1 patches count them:
   // Super Mario Bros. / The Lost Levels from 1, Super Mario Bros. 2 from 33,
   // Super Mario Bros. 3's map from 65 and levels from 97, the menu from 129).
+  // (Super Mario World's, as its patch counts: a course's song its own
+  // number, the maps' from 30, the ending's from 31 - its last, 0C, would be
+  // the second player's 42: the original; the pack's extras by track.)
+  if (msuOn_ && chip_) chip_->write(0x2007, 0);
   msuOn_ = false;
-  if (msu_ && usePack_ && id) {
-    static const int kFirst[kBankCount] = {0x80, 0x00, 0x20, 0x60, 0x40};  // (kBankMenu .. kBankSmb3Map)
+  chip_ = nullptr;
+  Msu1* chip = chipFor(bank);
+  const bool packOnly = bank == kBankSmwPack;
+  if (chip && (usePack_ || packOnly) && id && !(bank == kBankSmwEnding && id >= 0x0c)) {
+    // (kBankMenu .. kBankSmb3Map, then kBankSmwLevel .. kBankSmwPack)
+    static const int kFirst[kBankCount] = {0x80, 0x00, 0x20, 0x60, 0x40, 0x00, 0x1d, 0x1e, 0x00};
     const int t = id + kFirst[std::clamp(bank, 0, kBankCount - 1)];
-    msu_->write(0x2006, 0xff);
-    msu_->write(0x2004, (uint8_t)t);
-    msu_->write(0x2005, (uint8_t)(t >> 8));
-    if (!(msu_->read(0x2000) & 0x08)) {
-      const auto& list = tracks(bank);
+    chip->write(0x2006, 0xff);
+    chip->write(0x2004, (uint8_t)t);
+    chip->write(0x2005, (uint8_t)(t >> 8));
+    if (!(chip->read(0x2000) & 0x08)) {
+      const auto& list = listOf(bank);
       const bool loops = trackIndex < 0 || trackIndex >= (int)list.size() || list[trackIndex].loops;
-      msu_->write(0x2007, loops ? 3 : 1);
+      chip->write(0x2007, loops ? 3 : 1);
       msuOn_ = true;
+      chip_ = chip;
     }
   }
   // Starting the same ID again needs an edge: clear the port for a moment.
   // (The pack's song: the console's music stopped, its sound effects kept.)
   apu_->inPorts[2] = 0;
   runApu(0.02, false);
-  apu_->inPorts[2] = msuOn_ ? 0xf0 : id;
+  apu_->inPorts[2] = smw ? (msuOn_ || packOnly ? 0 : id) : msuOn_ ? 0xf0 : id;
   playing_ = true;
   playTime_ = 0;
   if (audio_) audio_->flush();
 }
 
 void MusicPlayer::playSfx(int port, uint8_t value) {
-  if (!driverRunning_) {
-    if (!startDriver(loadedBank_ >= 0 ? loadedBank_ : kBankSmb1)) return;
+  // (Sound Select's effects: the All-Stars driver's)
+  if (!driverRunning_ || loadedBank_ >= kSmasBanks) {
+    if (!startDriver(loadedBank_ >= 0 && loadedBank_ < kSmasBanks ? loadedBank_ : ssBank_)) return;
   }
   apu_->inPorts[port] = 0;
   pulses_.push_back({port, value, 0, 0.02});
@@ -319,10 +499,38 @@ bool MusicPlayer::testRender(int bank, uint8_t id, double seconds, int* peak, do
   return true;
 }
 
+// QA: a song that plays once, run until the driver says it's over (its echo
+// of the song's number back to 0), without the audio device.
+double MusicPlayer::testEnd(int bank, uint8_t id, double maxSeconds) {
+  Audio* saved = audio_;
+  audio_ = nullptr;
+  const bool pack = usePack_;
+  usePack_ = false;
+  playId(bank, id, -1);
+  double at = -1;
+  for (double t = 0; t < maxSeconds && playing_; t += 1.0 / 60) {
+    spcTime_ += kSpcHz / 60;
+    apu_->runTo((uint64_t)spcTime_);
+    apu_->samples.clear();
+    if (t > 0.5 && apu_->outPorts[2] == 0) {
+      at = t;
+      break;
+    }
+  }
+  usePack_ = pack;
+  audio_ = saved;
+  stop();
+  return at;
+}
+
 void MusicPlayer::stop() {
-  if (apu_ && driverRunning_) apu_->inPorts[2] = 0xf0;
+  // (Super Mario World's driver: stopped with its clock, begun again with the next song)
+  if (apu_ && driverRunning_ && loadedBank_ >= kBankSmwLevel) driverRunning_ = false;
+  else if (apu_ && driverRunning_) apu_->inPorts[2] = 0xf0;
   if (msu_) msu_->write(0x2007, 0);
+  if (smwMsu_) smwMsu_->write(0x2007, 0);
   msuOn_ = false;
+  chip_ = nullptr;
   playing_ = false;
   curTrack_ = -1;
   pulses_.clear();
@@ -356,8 +564,9 @@ void MusicPlayer::update(double dt, bool menuOpen) {
   playTime_ += dt;
   // End-of-track handling: the driver's music echo returns to 0 when a
   // non-looping song finishes.
-  bool ended = playTime_ > 0.5 && (msuOn_ ? !msu_->playing() : apu_->outPorts[2] == 0 && curId_ != 0);
-  const auto& list = tracks(curBank_);
+  bool ended = playTime_ > 0.5 && (msuOn_ ? !(chip_ && chip_->playing()) : apu_->outPorts[2] == 0 && curId_ != 0);
+  if (curBank_ == kBankSmwPack && !msuOn_) ended = true;
+  const auto& list = listOf(curBank_);
   bool looping = curTrack_ >= 0 && curTrack_ < (int)list.size() && list[curTrack_].loops;
   if (afterTrack_ == 2 && curTrack_ >= 0 && (ended || (looping && playTime_ > 120.0))) {
     int next = (curTrack_ + 1) % (int)list.size();
@@ -377,14 +586,14 @@ void MusicPlayer::drawVisualizer(Menu& menu, Canvas* cv, RectF r, bool large) {
   float pad = 18 * s;
   float y = r.top + pad;
   std::string title = "Nothing playing";
-  if (playing_ && curTrack_ >= 0 && curTrack_ < (int)tracks(curBank_).size())
-    title = tracks(curBank_)[curTrack_].name;
+  if (playing_ && curTrack_ >= 0 && curTrack_ < (int)listOf(curBank_).size())
+    title = listOf(curBank_)[curTrack_].name;
   else if (playing_ && curId_)
     title = "Track " + std::to_string(curId_);
   menu.text(Menu::widen(title), rectF(r.left + pad, y, r.right - pad, y + 40 * s), 28 * s, true,
             colorF(1, 1, 1));
   y += 40 * s;
-  const std::string from = playing_ && msuOn_ ? "  \xE2\x80\xA2  " + msuName_ : std::string();
+  const std::string from = playing_ && msuOn_ ? "  \xE2\x80\xA2  " + chipName(curBank_) : std::string();
   menu.text(Menu::widen(bankName(curBank_) + from), rectF(r.left + pad, y, r.right - pad, y + 28 * s), 18 * s, false,
             colorF(0.7f, 0.74f, 0.85f));
   y += 30 * s;
@@ -431,10 +640,20 @@ std::shared_ptr<MenuPage> MusicPlayer::playerPage(Menu& menu) {
   p->rebuild = [this, mp](MenuPage& pg) {
     pg.items.clear();
     std::vector<std::string> banks;
-    for (int b = 0; b < kBankCount; b++) banks.push_back(shortBankName(b));
-    pg.items.push_back(MenuItem::choice("Collection", banks, [this]() { return curBank_; },
-                                        [this, mp](int v) {
-                                          curBank_ = v;
+    auto shown = std::make_shared<std::vector<int>>();  // (Super Mario World's: with its ROM)
+    for (int b = 0; b < kBankCount; b++)
+      if (bankShown(b)) {
+        banks.push_back(shortBankName(b));
+        shown->push_back(b);
+      }
+    pg.items.push_back(MenuItem::choice("Collection", banks,
+                                        [this, shown]() {
+                                          for (size_t i = 0; i < shown->size(); i++)
+                                            if ((*shown)[i] == curBank_) return (int)i;
+                                          return 0;
+                                        },
+                                        [this, mp, shown](int v) {
+                                          curBank_ = (*shown)[(size_t)std::clamp<int>(v, 0, (int)shown->size() - 1)];
                                           stop();
                                           mp->refresh();  // show that collection's tracks
                                         }));
@@ -442,9 +661,9 @@ std::shared_ptr<MenuPage> MusicPlayer::playerPage(Menu& menu) {
                                         [this]() { return afterTrack_; }, [this](int v) { afterTrack_ = v; },
                                         "Play Next moves on when a song ends (looping songs after 2 minutes)."));
     pg.items.push_back(MenuItem::action("Stop", [this]() { stop(); }));
-    if (msu_) {
+    if (chipFor(curBank_) && curBank_ != kBankSmwPack) {
       pg.items.push_back(MenuItem::choice(
-          "Music", {"Original", msuName_}, [this]() { return usePack_ ? 1 : 0; },
+          "Music", {"Original", chipName(curBank_)}, [this]() { return usePack_ ? 1 : 0; },
           [this](int v) {
             usePack_ = v != 0;
             if (playing_ && curId_) playId(curBank_, curId_, curTrack_);  // (the same song, the other way)
@@ -453,7 +672,7 @@ std::shared_ptr<MenuPage> MusicPlayer::playerPage(Menu& menu) {
           "the original."));
     }
     pg.items.push_back(MenuItem::separator("Tracks"));
-    const auto& list = tracks(curBank_);
+    const auto& list = listOf(curBank_);
     for (int i = 0; i < (int)list.size(); i++) {
       int bank = curBank_;
       uint8_t id = list[i].id;
@@ -467,7 +686,8 @@ std::shared_ptr<MenuPage> MusicPlayer::playerPage(Menu& menu) {
   };
   p->inputCustom = [this](Menu& m, const MenuInput& in) {
     if (in.tabLeft || in.tabRight) {
-      curBank_ = (curBank_ + (in.tabRight ? 1 : kBankCount - 1)) % kBankCount;
+      do curBank_ = (curBank_ + (in.tabRight ? 1 : kBankCount - 1)) % kBankCount;
+      while (!bankShown(curBank_));
       stop();
       m.refresh();
       return true;
@@ -510,7 +730,7 @@ std::shared_ptr<MenuPage> MusicPlayer::soundSelectPage(Menu& menu) {
   p->rebuild = [this, hex](MenuPage& pg) {
     pg.items.clear();
     std::vector<std::string> banks;
-    for (int b = 0; b < kBankCount; b++) banks.push_back(shortBankName(b));
+    for (int b = 0; b < kSmasBanks; b++) banks.push_back(shortBankName(b));
     pg.items.push_back(MenuItem::choice("Sound Bank", banks, [this]() { return ssBank_; },
                                         [this](int v) {
                                           ssBank_ = v;

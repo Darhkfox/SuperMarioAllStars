@@ -1,5 +1,6 @@
 #include "smas.h"
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -9,9 +10,11 @@
 #include "game/palette.h"
 #include "game/smb2.h"
 #include "game/smb3.h"
+#include "game/smw.h"
 
 namespace {
 constexpr uint32_t kExtMagic = 0x58474d53;  // 'SMGX'
+constexpr uint32_t kSmwExtMagic = 0x58574d53;  // 'SMWX': Super Mario World's (its own console)
 constexpr uint8_t kExtVersion = 7;          // (6 is read too; older blocks are ignored)
 }  // namespace
 
@@ -20,7 +23,29 @@ SmasGame::~SmasGame() {
   if (snes_.stateExt == this) snes_.stateExt = nullptr;
 }
 
+bool SmasGame::isSmwRom(const std::vector<uint8_t>& rom) {
+  static const char kTitle[] = "SUPER MARIOWORLD";
+  return rom.size() >= 0x8000 && std::memcmp(&rom[0x7fc0], kTitle, sizeof kTitle - 1) == 0;
+}
+
 void SmasGame::install() {
+  smw_ = isSmwRom(snes_.rom);
+  if (smw_) {
+    // (Super Mario World: its own widescreen engine, see smw.h)
+    game_ = lastGame_ = GameId::SMW;
+    smwE_ = std::make_unique<SmwEngine>(snes_);
+    snes_.ppu.hooks = this;
+    snes_.clearExecMarks();
+    smwE_->markExec();
+    snes_.setExecHook(execThunk, this);
+    snes_.stateExt = this;  // (co-op's second player: see saveExt)
+    snes_.clearWriteHooks();
+    // (smoke's and sparkles' X, only its low byte kept: see SmwEngine::onLowWrite)
+    auto low = [](void* ctx, uint32_t adr, uint8_t v, uint32_t pc) { ((SmasGame*)ctx)->smwE_->onLowWrite(adr, v, pc); };
+    snes_.addWriteHook(0x7e17c8, 0x7e17cb, low, this);
+    snes_.addWriteHook(0x7e1808, 0x7e1813, low, this);
+    return;
+  }
   snes_.ppu.hooks = this;
   smb1_ = std::make_unique<Smb1Engine>(snes_, 0x03, 0x05);
   smbll_ = std::make_unique<Smb1Engine>(snes_, 0x0d, 0x10);
@@ -48,6 +73,7 @@ const char* SmasGame::gameName(GameId g) {
     case GameId::SMBLL: return "Super Mario Bros.: The Lost Levels";
     case GameId::SMB2: return "Super Mario Bros. 2";
     case GameId::SMB3: return "Super Mario Bros. 3";
+    case GameId::SMW: return "Super Mario World";
   }
   return "?";
 }
@@ -61,6 +87,7 @@ std::string SmasGame::describe() const {
   if (game_ == GameId::SMBLL && smbll_) s += "\n  " + smbll_->debug();
   if (game_ == GameId::SMB2 && smb2_) s += "\n  " + smb2_->debug();
   if (game_ == GameId::SMB3 && smb3_) s += "\n  " + smb3_->debug();
+  if (smwE_) s += "\n  " + smwE_->debug();
   return s;
 }
 
@@ -82,6 +109,33 @@ Smb1Engine* SmasGame::engine() {
 }
 
 void SmasGame::beforeFrame() {
+  if (smw_) {
+    smwE_->setCoop(coop);  // (experimental: see smwcoop.cpp)
+    smwE_->auto43 = smwAuto43;
+    smwE_->bump = smwBump;
+    smwE_->bubble = smwBubble;
+    smwE_->doubleItems = smwDouble;
+    smwE_->frameStart(reqExt_, enemyRange, hudAnchor);
+    extL_ = smwE_->extL();
+    extR_ = smwE_->extR();
+    gameplay_ = smwE_->gameplay();
+    // (the CPU at twice its speed in co-op, and when the wide view runs the
+    // enemies in its margins too: more sprites than the 4:3 game ever has, and
+    // busy places (Pokeys, a Volcano Lotus) ran at half speed; 4:3 and Original
+    // Timing keep the console's own timing)
+    snes_.setCpuFast(coop || (enemyRange && gameplay_ && extL_ + extR_ > 0));
+    snes_.ppu.setExt(extL_, extR_);
+    applyCheats();
+    // (the level select's way to its level: see SmwEngine::warpFrame; over
+    // once the level is being played, or it gave up)
+    uint16_t pad = 0;
+    if (smwE_->warpFrame(&pad)) snes_.input[0] = pad;
+    if (loading_) {
+      if (smwE_->warpMessage()) message_ = "Level select couldn't reach the world map. Try again from the title screen.";
+      loading_ = (smwE_->warpBusy() || !gameplay_) && ++loadFrames_ <= 5400;
+    }
+    return;
+  }
   detectGame();
   if (game_ != lastGame_) {
     if (smb1_) smb1_->reset();
@@ -94,6 +148,15 @@ void SmasGame::beforeFrame() {
   if (smb1_) smb1_->setCoop(coop && game_ == GameId::SMB1);  // (experimental: see smb1coop.cpp)
   if (smbll_) smbll_->setCoop(coop && game_ == GameId::SMBLL);
   if (smb3_) smb3_->setCoop(coop && game_ == GameId::SMB3);
+  if (smb1_) smb1_->bubble = coopBubbles;
+  if (smbll_) smbll_->bubble = coopBubbles;
+  if (smb3_) smb3_->bubble = coopBubbles;
+  if (smb1_) smb1_->collide = coopCollide;
+  if (smbll_) smbll_->collide = coopCollide;
+  if (smb3_) smb3_->collide = coopCollide;
+  if (smb1_) smb1_->doubleItems = coopDouble;
+  if (smbll_) smbll_->doubleItems = coopDouble;
+  if (smb3_) smb3_->doubleItems = coopDouble;
   // (co-op: the CPU at twice its speed, so the second player's turn doesn't
   // slow busy scenes down; one player keeps the console's own timing)
   snes_.setCpuFast(coop && (game_ == GameId::SMB1 || game_ == GameId::SMBLL || game_ == GameId::SMB3));
@@ -104,6 +167,7 @@ void SmasGame::beforeFrame() {
     gameplay_ = e->gameplay();
   } else if (game_ == GameId::SMB2) {
     smb2_->dimWrap_ = dimWrap;
+    smb2_->switchChars = smb2Switch;
     smb2_->frameStart(reqExt_, enemyRange, hudAnchor);
     extL_ = smb2_->extL();
     extR_ = smb2_->extR();
@@ -147,7 +211,7 @@ void SmasGame::beforeFrame() {
   // centred, each layer's pattern at the screen's edges carried on over the
   // margins (see pictureRemap). (Not the All-Stars title: its cast and
   // perspective floor can't be carried on in keeping with it.)
-  picture_ = select_ = card2_ = blackWide_ = throne_ = parade_ = battle_ = false;
+  picture_ = select_ = card2_ = blackWide_ = throne_ = parade_ = battle_ = titleHills_ = false;
   // (SMB3's map; still while a level is being entered from it, in NMI mode
   // $00: the map until it fades, then "MARIO START!", until the level's view)
   onMap_ = game_ == GameId::SMB3 && (smb3_->mapScreen() || (onMap_ && smb3_->mapLeaving()));
@@ -179,12 +243,48 @@ void SmasGame::beforeFrame() {
       if (card2_ && !cardPat_.valid) learnCard();
       card2_ = card2_ && cardPat_.card;
     } else if (game_ == GameId::SMB3) {
-      picture_ = smb3_->pictureScreen() || smb3_->spadeScreen();
+      picture_ = smb3_->pictureScreen() || smb3_->spadeScreen() || smb3_->cardScreen() || smb3_->endingScreen();
+      if (smb3_->pictureScreen()) {
+        // (the title's picture, once its hills are in: the big ones' outer corners and feet; see titleTile)
+        const Ppu& p = snes_.ppu;
+        auto is = [&](int c, int r, int t) { return (p.tileEntry(0, c, r) & 0x3ff) == t; };
+        titleHills_ = p.bgHofs(0) == 0 && p.bgVofs(0) == 0 && p.bgHofs(1) == 0 && p.bgVofs(1) == 0 && is(31, 12, 0x07) &&
+                      is(31, 23, 0x12) && is(0, 16, 0x04) && is(0, 23, 0x13f) && is(2, 20, 0x00) && is(29, 16, 0x03);
+      }
+      if (picture_ && smb3_->endingScreen() && !smb3_->endingRoom()) {
+        // (a world's picture: its front layer's empty tile, its commonest on screen)
+        const Ppu& p = snes_.ppu;
+        std::map<uint16_t, int> count;
+        for (int r = 0; r < 28; r++)
+          for (int c = 0; c < 32; c++) count[p.tileEntry(0, (p.bgHofs(0) >> 3) + c, (p.bgVofs(0) >> 3) + r)]++;
+        int n = -1;
+        for (auto& kv : count)
+          if (kv.second > n) endBlank_ = kv.first, n = kv.second;
+        // (and which entry most often comes next past each, given the one on
+        // its other side: see fetchWideTile)
+        std::map<uint64_t, int> seen;
+        endNext_.clear();
+        for (int r = 0; r < 28; r++)
+          for (int c = 1; c < 31; c++) {
+            auto at = [&](int cc) { return (uint64_t)p.tileEntry(0, (p.bgHofs(0) >> 3) + cc, (p.bgVofs(0) >> 3) + r); };
+            const uint64_t t = at(c), l = at(c - 1), rt = at(c + 1);
+            const uint64_t kl = (t << 16 | rt) << 16 | l, kr = (1ull << 48) | (t << 16 | l) << 16 | rt;
+            for (uint64_t k : {kl, kr}) {
+              const int m = ++seen[k];
+              const uint64_t key = k >> 16;
+              auto it = endNext_.find(key);
+              if (it == endNext_.end() || m > seen[(key << 16) | it->second]) endNext_[key] = (uint16_t)(k & 0xffff);
+            }
+          }
+      }
       // (The world map is kept exactly as it is, black either side: a frame
       // drawn around one screen, which nothing carries on. The picture keeps
-      // the wide shape, as the levels it leads to.)
-      blackWide_ = onMap_;
+      // the wide shape, as the levels it leads to. So does the spade game as it
+      // opens: 4:3 there, the app's blurred border showed beside it.)
+      blackWide_ = onMap_ || smb3_->spadeOpening();
       battle_ = smb3_->battleScreen();
+    } else if (Smb1Engine* e = engine()) {
+      blackWide_ = e->overScreen();  // (the game over screen)
     }
     if (picture_ || select_ || card2_ || blackWide_ || battle_) extL_ = extR_ = std::min(reqExt_, 112);
   }
@@ -230,6 +330,19 @@ void SmasGame::beforeFrame() {
 }
 
 void SmasGame::afterFrame() {
+  if (smw_) {
+    const int pick = smwE_->takeTitlePick();  // (the player select's CO-OP GAME: see smwcoop.cpp)
+    if (pick >= 0 && !loading_) {
+      coop = pick != 0;
+      coopPick = pick;
+    }
+    // (co-op's bubble into the picture, and its in-betweens: see SmwEngine::bubbleFrame)
+    Ppu& p = snes_.ppu;
+    for (int k = 0; k <= p.subFrames - 1 && k < Ppu::kMaxSubFrames; k++) smwE_->drawBubble(k ? p.subFrame[k - 1] : p.frame, picBright_);
+    ach_.setCoop(false, 0, 0);
+    ach_.frame(snes_.wram, game_);  // (see AchievementTracker::smw)
+    return;
+  }
   int pick = -1;
   if (Smb1Engine* e = engine()) {
     e->titleFrame();
@@ -255,6 +368,11 @@ void SmasGame::afterFrame() {
     uint32_t* frame = k ? p.subFrame[k - 1] : p.frame;
     if (smasTitle_ && titleDissolve_) titleDissolveMargins(frame);
     else if (smasTitle_) paintTitleMargins(frame, k == 0);
+    // (co-op's bubble round a brother in one: see Bubbles in smb1coop.cpp)
+    if (Smb1Engine* e = engine())
+      e->drawBubble(frame, p.frameHeight(), picBright_);
+    else if (game_ == GameId::SMB3 && smb3_)
+      smb3_->drawBubble(frame, p.frameHeight(), picBright_);
   }
 }
 
@@ -425,6 +543,16 @@ void SmasGame::applyPlayerPalette(Ppu& ppu) {
 }
 
 void SmasGame::onStateLoaded() {
+  if (smw_) {
+    smwE_->setCoop(coop);
+    smwE_->reset();
+    std::vector<uint8_t> x;
+    x.swap(pendingExt_);
+    uint32_t magic = 0;
+    if (x.size() >= 4) std::memcpy(&magic, x.data(), 4);
+    if (magic == kSmwExtMagic) smwE_->coopLoad(x.data() + 4, x.size() - 4);
+    return;
+  }
   detectGame();
   lastGame_ = game_;
   cancelWarps();
@@ -479,6 +607,12 @@ void SmasGame::onStateLoaded() {
 }
 
 std::vector<uint8_t> SmasGame::saveExt() const {
+  if (smw_) {
+    std::vector<uint8_t> out(4);
+    std::memcpy(out.data(), &kSmwExtMagic, 4);
+    smwE_->coopSave(out);
+    return out;
+  }
   std::vector<uint8_t> out(5);
   std::memcpy(out.data(), &kExtMagic, 4);
   out[4] = kExtVersion;
@@ -503,6 +637,22 @@ void SmasGame::loadExt(const uint8_t* data, size_t size) {
   pendingExt_.assign(data, data + (data ? size : 0));
 }
 
+// Super Mario World: a state from the other ROM (its player sprites patch on
+// or off: see App::applySmwLuigi) isn't taken, their code being different.
+bool SmasGame::acceptsExt(const uint8_t* data, size_t size) const {
+  refusedVariant_ = -1;
+  if (!smw_) return true;
+  int variant = 0;  // (none, or older: saved before the patch could be on)
+  uint32_t magic = 0;
+  if (data && size >= 4) {
+    std::memcpy(&magic, data, 4);
+    if (magic == kSmwExtMagic) variant = SmwEngine::stateVariant(data + 4, size - 4);
+  }
+  if (variant == smwE_->romVariant()) return true;
+  refusedVariant_ = variant;
+  return false;
+}
+
 // Drop any level-select launch in progress and per-game view state: after a
 // state load or a console reset they would act on the wrong game state.
 void SmasGame::setNesBrickBounce(bool on) {
@@ -513,7 +663,7 @@ void SmasGame::setNesBrickBounce(bool on) {
   static const uint8_t kOrig[4] = {0xA9, 0xFE, 0x85, 0xA0};                             // LDA #$FE, STA $A0
   static const size_t kSites[2] = {0x01BFB6, 0x06BDA4};                                 // $03:BFB6, $0D:BDA4
   std::vector<uint8_t>& rom = snes_.rom;
-  if (rom.size() < 0x80000) return;
+  if (smw_ || rom.size() < 0x80000) return;
   // (only over the bytes it expects: another version of the ROM, or a patch there, is left alone)
   for (size_t at : kSites)
     if (std::memcmp(&rom[at], kOrig, 4) != 0 && std::memcmp(&rom[at], kCall, 4) != 0) return;
@@ -527,6 +677,7 @@ void SmasGame::cancelWarps() {
   warp_ = Warp();
   warpOverride_ = false;
   loading_ = false;
+  if (smwE_) smwE_->requestWarp(-1);
   if (smb1_) smb1_->cancelWarp();
   if (smbll_) smbll_->cancelWarp();
   if (smb2_) smb2_->reset();
@@ -534,6 +685,7 @@ void SmasGame::cancelWarps() {
 }
 
 std::string SmasGame::verifyWide(int layer) {
+  if (smwE_) return layer == 0 ? smwE_->verify() : "";
   if (game_ == GameId::SMB2) return smb2_->verify(layer);
   if (game_ == GameId::SMB3) return layer == 0 ? smb3_->verifyLines() : "layer " + std::to_string(layer + 1) + ": n/a";
   return "verify is only implemented for SMB2 and SMB3";
@@ -545,11 +697,13 @@ bool SmasGame::coopMidTurn() const {
   if (game_ == GameId::SMB1 && smb1_) return smb1_->coopMidTurn();
   if (game_ == GameId::SMBLL && smbll_) return smbll_->coopMidTurn();
   if (game_ == GameId::SMB3 && smb3_) return smb3_->coopMidTurn();
+  if (smwE_) return smwE_->coopMidTurn();
   return false;
 }
 
 bool SmasGame::execThunk(void* ctx, uint32_t pc) {
   SmasGame* g = (SmasGame*)ctx;
+  if (g->smwE_) return g->smwE_->onExec(pc);
   if (Smb1Engine* e = g->engine()) return e->onExec(pc);
   if (g->game_ == GameId::SMB3) return g->smb3_->onExec(pc);
   if (g->game_ == GameId::SMB2) return g->smb2_->onExec(pc);
@@ -592,12 +746,24 @@ const std::vector<CheatDef>& SmasGame::cheatList() {
     l.push_back({29, s3, "Always Raccoon", "Enter every level with at least the raccoon suit."});
     l.push_back({30, s3, "Stocked Item Box", "Empty item slots on the world map are refilled with power-ups."});
     l.push_back({31, s3, "Invincibility", "Enemies cannot hurt you, without the star's music or touch (pits and lava still can)."});
+    GameId w = GameId::SMW;  // (its own ROM: see SmwEngine::applyCheats)
+    l.push_back({32, w, "Infinite Lives", "Lives never drop below 10."});
+    l.push_back({33, w, "Star Power", "Permanent starman invincibility inside levels."});
+    l.push_back({34, w, "Invincibility", "Enemies cannot hurt you, without the star's music or touch (pits and lava still can)."});
+    l.push_back({35, w, "Always Cape Mario", "Keep at least the cape feather's power-up."});
+    l.push_back({36, w, "Infinite Time", "The level timer never counts down."});
+    l.push_back({37, w, "Full P-Meter", "Always at full running speed's charge: take off with the cape at once."});
+    l.push_back({38, w, "Stocked Item Box", "An empty item box is refilled with a cape feather."});
     return l;
   }();
   return list;
 }
 
 void SmasGame::applyCheats() {
+  if (smw_) {
+    smwE_->applyCheats((uint32_t)((cheats_ >> 32) & 0xff));
+    return;
+  }
   if (Smb1Engine* e = engine()) {
     int shift = game_ == GameId::SMB1 ? 0 : 8;
     e->applyCheats((uint32_t)((cheats_ >> shift) & 0xff));
@@ -670,6 +836,55 @@ const std::vector<LevelSelectDef>& SmasGame::levelSelectList() {
       d3.codes.push_back(codes);
     }
     l.push_back(d3);
+    // Super Mario World (its own ROM): each level by its map name, its code
+    // the translevel ($13BF) the map would have entered it from (see
+    // SmwEngine::requestWarp).
+    struct L { const char* name; int tl; };
+    struct W { const char* name; std::vector<L> levels; };
+    static const W kSmw[] = {
+        {"Yoshi's Island", {{"Yoshi's House", 0x28}, {"Yoshi's Island 1", 0x29}, {"Yoshi's Island 2", 0x2a},
+                            {"Yoshi's Island 3", 0x27}, {"Yoshi's Island 4", 0x26}, {"#1 Iggy's Castle", 0x25},
+                            {"Yellow Switch Palace", 0x14}}},
+        {"Donut Plains", {{"Donut Plains 1", 0x15}, {"Donut Plains 2", 0x09}, {"Donut Plains 3", 0x05},
+                          {"Donut Plains 4", 0x06}, {"Donut Secret 1", 0x0a}, {"Donut Secret 2", 0x2f},
+                          {"Donut Ghost House", 0x04}, {"Donut Secret House", 0x13}, {"Green Switch Palace", 0x08},
+                          {"Top Secret Area", 0x03}, {"#2 Morton's Castle", 0x07}}},
+        {"Vanilla Dome", {{"Vanilla Dome 1", 0x3e}, {"Vanilla Dome 2", 0x3c}, {"Vanilla Dome 3", 0x2e},
+                          {"Vanilla Dome 4", 0x3d}, {"Vanilla Secret 1", 0x2d}, {"Vanilla Secret 2", 0x01},
+                          {"Vanilla Secret 3", 0x02}, {"Vanilla Ghost House", 0x2b}, {"Vanilla Fortress", 0x0b},
+                          {"Red Switch Palace", 0x3f}, {"#3 Lemmy's Castle", 0x40}}},
+        {"Twin Bridges", {{"Butter Bridge 1", 0x0c}, {"Butter Bridge 2", 0x0d}, {"Cheese Bridge Area", 0x0f},
+                          {"Cookie Mountain", 0x10}, {"Soda Lake", 0x11}, {"#4 Ludwig's Castle", 0x0e}}},
+        {"Forest of Illusion", {{"Forest of Illusion 1", 0x42}, {"Forest of Illusion 2", 0x44},
+                                {"Forest of Illusion 3", 0x47}, {"Forest of Illusion 4", 0x43},
+                                {"Forest Ghost House", 0x41}, {"Forest Secret Area", 0x46}, {"Forest Fortress", 0x1f},
+                                {"Blue Switch Palace", 0x45}, {"#5 Roy's Castle", 0x20}}},
+        {"Chocolate Island", {{"Chocolate Island 1", 0x22}, {"Chocolate Island 2", 0x24}, {"Chocolate Island 3", 0x23},
+                              {"Chocolate Island 4", 0x1d}, {"Chocolate Island 5", 0x1c}, {"Choco-Ghost House", 0x21},
+                              {"Chocolate Secret", 0x3b}, {"Chocolate Fortress", 0x1b}, {"#6 Wendy's Castle", 0x1a},
+                              {"Sunken Ghost Ship", 0x18}}},
+        {"Valley of Bowser", {{"Valley of Bowser 1", 0x3a}, {"Valley of Bowser 2", 0x39}, {"Valley of Bowser 3", 0x37},
+                              {"Valley of Bowser 4", 0x33}, {"Valley Ghost House", 0x38}, {"Valley Fortress", 0x35},
+                              {"#7 Larry's Castle", 0x34}, {"Front Door", 0x31}, {"Back Door", 0x32}}},
+        {"Star World", {{"Star World 1", 0x58}, {"Star World 2", 0x54}, {"Star World 3", 0x56}, {"Star World 4", 0x59},
+                        {"Star World 5", 0x5a}}},
+        {"Special Zone", {{"Gnarly", 0x4e}, {"Tubular", 0x4f}, {"Way Cool", 0x50}, {"Awesome", 0x51},
+                          {"Groovy", 0x4c}, {"Mondo", 0x4b}, {"Outrageous", 0x4a}, {"Funky", 0x49}}},
+    };
+    LevelSelectDef dw;
+    dw.game = GameId::SMW;
+    for (const W& wd : kSmw) {
+      dw.worlds.push_back(wd.name);
+      std::vector<std::string> names;
+      std::vector<int> codes;
+      for (const L& lv : wd.levels) {
+        names.push_back(lv.name);
+        codes.push_back(lv.tl);
+      }
+      dw.levels.push_back(names);
+      dw.codes.push_back(codes);
+    }
+    l.push_back(dw);
     return l;
   }();
   return list;
@@ -688,7 +903,18 @@ int carouselIndex(GameId g) {
 }  // namespace
 
 bool SmasGame::requestLevel(GameId g, int world, int level, std::string* err, int character) {
-  if (carouselIndex(g) < 0) {
+  if (smw_ && g == GameId::SMW) {
+    for (const auto& d : levelSelectList())
+      if (d.game == g && world >= 0 && world < (int)d.codes.size() && level >= 0 && level < (int)d.codes[world].size()) {
+        smwE_->requestWarp(d.codes[world][level]);
+        loading_ = true;
+        loadFrames_ = loadIdle_ = 0;
+        return true;
+      }
+    if (err) *err = "Unknown level";
+    return false;
+  }
+  if (smw_ || carouselIndex(g) < 0) {
     if (err) *err = "Unknown game";
     return false;
   }
@@ -730,7 +956,7 @@ bool SmasGame::requestLevel(GameId g, int world, int level, std::string* err, in
 // picks the save file; or (startFile, the launcher's previews) on through it
 // with the highlighted file, into the game's title.
 bool SmasGame::requestTitle(GameId g, bool startFile) {
-  if (carouselIndex(g) < 0) return false;
+  if (smw_ || carouselIndex(g) < 0) return false;
   cancelWarps();
   warp_.game = g;
   warp_.titleOnly = true;
@@ -900,6 +1126,11 @@ const std::vector<TrackDef>& SmasGame::trackList() {
 }
 
 void SmasGame::beginLine(Ppu& ppu, int row) {
+  if (row == 112) picBright_ = ppu.forcedBlank() ? 0 : ppu.brightness();  // (the picture's, for what is drawn into it)
+  if (smwE_) {
+    smwE_->beginLine(ppu, row);
+    return;
+  }
   if (row == 0) applyPlayerPalette(ppu);
   if (Smb1Engine* e = engine()) {
     e->coopLine(ppu, row);
@@ -951,10 +1182,44 @@ void SmasGame::beginLine(Ppu& ppu, int row) {
 void SmasGame::pictureRemap(Ppu& ppu, int row) {
   for (int l = 0; l < 3; l++) {
     PpuLayerRemap& rm = ppu.layerRemap[l];
-    rm.edge = game_ == GameId::SMB3 && l == 0 && !smb3_->spadeScreen() ? 2 : 1;
+    rm.edge = game_ == GameId::SMB3 && l == 0 && !smb3_->spadeScreen() && !smb3_->cardScreen() ? 2 : 1;
     if (rm.edge == 2) rm.mirror = 0xff;
   }
-  if (parade_) ppu.layerRemap[0].edge = 0;  // (see fetchWideTile)
+  if (parade_ || (game_ == GameId::SMB3 && smb3_->cardScreen())) ppu.layerRemap[0].edge = 0;  // (see fetchWideTile)
+  if (titleHills_) {
+    // (SMB3's title: its hills, clouds and mountains by tiles, see titleTile;
+    // the curtain, the sky's bands and the floor carried on as they are)
+    const int ty = (row + 1) >> 3;
+    if (ty >= 4 && ty <= 23) ppu.layerRemap[0].edge = 0;
+    if (ty >= 13 && ty <= 23) ppu.layerRemap[1].edge = 0;
+  }
+  cardHud_ = row >= 192;  // (the card game's status bar rows, from line 192: see fetchWideTile)
+  // SMB3's ending: the Princess's room and the curtain (its camera on the
+  // first screen, $0217 0) turned round at the edges, the room's arches and
+  // windows going on either side (carried on, its walls came out in stripes);
+  // the worlds' pictures after it as the title's.
+  // (The worlds' pictures after it: the layers behind turned round at the
+  // edges too, the front one only as far as its shapes at the edge reach;
+  // carried on from the edge pixels, their hills and clouds came out
+  // stretched into stripes.)
+  if (game_ == GameId::SMB3 && smb3_->endingScreen() && !smb3_->endingRoom()) {
+    ppu.layerRemap[0].edge = 0;  // (the front layer by tiles: see fetchWideTile)
+    for (int l = 1; l < 3; l++) {
+      ppu.layerRemap[l].edge = 2;
+      ppu.layerRemap[l].mirror = 0;
+      ppu.layerRemap[l].repeatMin = 128;  // (a short flat run at the edge, World 6's snow, came out as a white band)
+    }
+  }
+  if (game_ == GameId::SMB3 && smb3_->endingRoom()) {
+    for (int l = 0; l < 3; l++) {
+      ppu.layerRemap[l].edge = 2;
+      ppu.layerRemap[l].mirror = 0;
+    }
+    // (the light from its windows too, two beams cut out by the colour
+    // window: the windows at the sides had none, and the arches under them a
+    // hard edge where the beams end)
+    ppu.wideWindowMode = 2;
+  }
 }
 
 // SMB2's character select: a frame of 16 px diamonds, orange and blue
@@ -1052,7 +1317,123 @@ int SmasGame::cardTile(Ppu& ppu, int ty, int x, uint16_t* entry) {
   return kWideEntry;
 }
 
+// SMB3's title in the margins, a tile (column c, below 0 or from 32; row r).
+// Its big hills stand whole at the 4:3 picture's very edges, so they were
+// shown with their mirror images, back to back. Instead more hills of the same
+// kind stand beyond them, at heights of their own, each a column four tiles
+// wide in front of or behind its neighbour, half over it, as in the picture;
+// the mountains and bushes behind go on with a part of the picture's own (cut
+// off where a hill hides it), and a few more clouds. All from tiles the
+// picture has, taken as they are on the screen (so they come up and fade with
+// it).
+int SmasGame::titleTile(Ppu& ppu, int layer, int c, int r, uint16_t* entry) {
+  if (layer == 1) {
+    // (from the picture's columns 5-18 at the right, 12-25 at the left)
+    if (r < 13 || r > 23) return kWideVram;
+    *entry = ppu.tileEntry(1, c < 0 ? c + 26 : c - 27, r);
+    return kWideEntry;
+  }
+  if (r < 4 || r > 23) return kWideVram;
+  struct Hill {
+    int8_t x, top;
+  };
+  // (from the back to the front; each half over the one two columns beside it)
+  static const Hill kHills[] = {
+      {30, 17}, {28, 12}, {32, 21}, {40, 18}, {38, 20}, {42, 22},     // right: the picture's tall one, those round it, three more
+      {-2, 19}, {0, 16},  {-4, 22}, {-12, 14}, {-10, 19}, {-14, 21},  // left
+  };
+  const int n = (int)(sizeof kHills / sizeof kHills[0]);
+  auto covers = [&](const Hill& h) { return c >= h.x && c < h.x + 4 && r >= h.top; };
+  for (int f = n - 1; f >= 0; f--) {
+    const Hill& h = kHills[f];
+    if (!covers(h)) continue;
+    const int i = c - h.x, j = std::min(r - h.top, 2);
+    // (which neighbour is behind this half of it, if any: the picture has its
+    // outline drawn against the sky and against another hill)
+    bool over = false;
+    for (int b = 0; b < f && !over; b++) over = covers(kHills[b]) && kHills[b].x == h.x + (i < 2 ? -2 : 2);
+    *entry = !over ? ppu.tileEntry(0, 28 + i, 12 + j) : i < 2 ? ppu.tileEntry(0, 2 + i, 20 + j) : ppu.tileEntry(0, 26 + i, 16 + j);
+    return kWideEntry;
+  }
+  struct Cloud {
+    int8_t x, y, sx, sy, w, h;
+  };
+  static const Cloud kClouds[] = {{34, 9, 0, 12, 2, 1},  {38, 6, 26, 4, 4, 2},  {43, 12, 0, 12, 2, 1},
+                                  {-4, 10, 0, 12, 2, 1}, {-8, 5, 0, 12, 2, 1}, {-13, 7, 26, 4, 4, 2}};
+  for (const Cloud& k : kClouds)
+    if (c >= k.x && c < k.x + k.w && r >= k.y && r < k.y + k.h) {
+      *entry = ppu.tileEntry(0, k.sx + c - k.x, k.sy + r - k.y);
+      return kWideEntry;
+    }
+  return kWideBlank;
+}
+
 int SmasGame::fetchWideTile(Ppu& ppu, int layer, int mapX, int mapY, int screenX, uint16_t* entry) {
+  if (smwE_) return smwE_->fetchWideTile(ppu, layer, mapX, mapY, screenX, entry);
+  if (titleHills_ && layer < 2) return titleTile(ppu, layer, floorDiv(screenX, 8), mapY, entry);
+  if (picture_ && layer == 0 && game_ == GameId::SMB3 && smb3_->cardScreen()) {
+    // SMB3's N-Spade card game: its board's striped frame (BG1) goes on over
+    // the margins, the two tile columns at each edge repeated, in step (45
+    // degree stripes, a tile's 8 px apart). (Carried on by pixels, the frame
+    // beside the board, 16 px of it, was too narrow to repeat: flat lines.)
+    const int hofs = ppu.bgHofs(0), c0 = hofs >> 3, c1 = (hofs + 255) >> 3;
+    const int want = floorDiv(hofs + screenX, 8), base = screenX < 0 ? c0 : c1 - 1;
+    // (beside the status bar its own edge tile, black, as the levels have it)
+    *entry = cardHud_ ? ppu.tileEntry(0, screenX < 0 ? c0 : c1, mapY) : ppu.tileEntry(0, base + ((want - base) & 1), mapY);
+    return kWideEntry;
+  }
+  if (picture_ && layer == 0 && game_ == GameId::SMB3 && smb3_->endingScreen() && !smb3_->endingRoom()) {
+    // SMB3's ending, a world's picture: its front layer (the ground, the
+    // clouds and platforms they stand on) by tile rows. What repeats at the
+    // screen's edge (in 8 tiles, every 1-4) carries on in step; anything else
+    // stops at the edge, the layers behind showing. (Turned round, the
+    // world's cloud and platform came out in pieces, a second one facing.)
+    const int hofs = ppu.bgHofs(0), c0 = hofs >> 3, c1 = (hofs + 255) >> 3;
+    const bool left = screenX < 0;
+    const int want = floorDiv(hofs + screenX, 8), e = left ? c0 : c1, dir = left ? 1 : -1;
+    uint16_t t[8];
+    for (int k = 0; k < 8; k++) t[k] = ppu.tileEntry(0, e + dir * k, mapY);
+    if (left && (t[0] == 0x0c4e || t[0] == 0x0c5e) && (t[2] == 0x0c1a || t[2] == 0x0c1e)) {
+      // (World 1's hills, the two tile rows on the ground: the tall ones, 4
+      // tiles wide, have a small one, as wide, in front of where two meet.
+      // Worked out a row at a time they came out in strips. The tall ones go
+      // on down, their body the same every two rows, and the small one comes
+      // again, whole, every other time two meet.)
+      const int k = (want - c0) & 7;
+      *entry = k >= 2 && k <= 5 ? t[k] : ppu.tileEntry(0, c0 + (k & 3), mapY - 2);
+      return kWideEntry;
+    }
+    // (as far as it holds from the edge: a cloud's or a platform's body, two
+    // tiles about, up to its own end piece further in, 4 tiles at least)
+    int p = 0;
+    for (int q = 1; q <= 4 && !p; q++) {
+      int m = 0;
+      while (m + q < 8 && t[m] == t[m + q]) m++;
+      // (and either all empty or none of it: a stack of blocks with a gap
+      // beside it, a post, a row of jellyfish, came out again and again)
+      int empty = 0;
+      for (int k = 0; k < q; k++) empty += t[k] == endBlank_;
+      if (m >= 2 && m + q >= 4 && (empty == 0 || empty == q)) p = q;
+    }
+    const int d = left ? e - want : want - e;
+    if (!p) {
+      // (Else, a piece too short at the edge to repeat (World 5's cloud at
+      // the right, three tiles of it): each further out the entry the picture
+      // most often has next after the last two, till the empty tile.)
+      uint16_t cur = t[0], prev = t[1];
+      for (int i = 0; i < d && cur != endBlank_; i++) {
+        auto it = endNext_.find(((uint64_t)(left ? 0 : 1) << 32) | (uint64_t)cur << 16 | prev);
+        if (it == endNext_.end()) return kWideBlank;
+        prev = cur;
+        cur = it->second;
+      }
+      if (cur == endBlank_) return kWideBlank;
+      *entry = cur;
+      return kWideEntry;
+    }
+    *entry = t[((-d) % p + p) % p];
+    return kWideEntry;
+  }
   if (parade_ && layer == 0) {
     // (Rows the strip fills right across, the crowd and the borders: round
     // the map's 256 px, the crowd across the whole bottom. Elsewhere (the
@@ -1101,5 +1482,6 @@ int SmasGame::fetchWideTile(Ppu& ppu, int layer, int mapX, int mapY, int screenX
 }
 
 void SmasGame::onVramWrite(Ppu& ppu, uint16_t adr) {
+  if (smwE_) return;
   if (Smb1Engine* e = engine()) e->onVramWrite(ppu, adr);
 }

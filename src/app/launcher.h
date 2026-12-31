@@ -4,6 +4,7 @@
 // driven through the game select into that game's title (see
 // SmasGame::requestTitle), silent unless its card is chosen.
 #pragma once
+#include "app/edition.h"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -17,8 +18,9 @@ class Snes;
 class Launcher {
 public:
   // The four games' cards (0-3), and Super Mario All-Stars itself (kAllStars:
-  // its own title and game select, shown alone when chosen in Options).
-  static constexpr int kCards = 4, kAllStars = 4, kButtons = 5;
+  // its own title and game select, shown alone when chosen in Options);
+  // Super Mario World (kSmw: its own ROM, shown beside them when it's found).
+  static constexpr int kCards = 4, kAllStars = 4, kSmw = 5, kSlots = 6, kButtons = 5;
   enum Action { kNone, kPlay, kOptions, kAchievements, kMusic, kCredits, kQuit, kPatreon, kUpdate };
 
   ~Launcher();
@@ -26,14 +28,17 @@ public:
   // `sram`: the battery save, copied into each preview (never written back).
   void setRom(const std::vector<uint8_t>* rom, const std::string& fileName, bool exact, const uint8_t* sram,
               size_t sramSize);
+  // Super Mario World's ROM (null: none, its card not shown); `sram` as above.
+  void setSmwRom(const std::vector<uint8_t>* rom, const std::string& fileName, bool exact, const uint8_t* sram,
+                 size_t sramSize);
   // Shapes and pictures belong to the canvas: dropped (and made again on a new one).
   void releaseGpu();
   void setVersion(const std::string& v) { version_ = v; }
   void setPixelAspect(double par) { par_ = par; }
 
   Action update(const MenuInput& in, float dt);
-  int card() const { return cards_[lastCard_]; }  // (0-3, or kAllStars)
-  static GameId cardGame(int i);                  // (kAllStars: GameId::Menu)
+  int card() const { return cards_[lastCard_]; }  // (0-3, kAllStars or kSmw)
+  static GameId cardGame(int i);                  // (kAllStars: GameId::Menu; kSmw: GameId::SMW)
   void setAllStarsOnly(bool on);
   void selectGame(GameId g);
   // Emulates `frames` frames of each preview (and, while they start, as much
@@ -60,8 +65,8 @@ public:
   // `reload` (a picture chosen).
   void setArt(const std::wstring& dir, bool covers, bool background, bool reload = false);
   void setCoverFill(bool fill) { coverFill_ = fill; }  // covers fill their (square) frames, trimmed; else whole
-  static const char* artName(int card);  // (smb1, lostlevels, smb2, smb3, allstars)
-  bool hasCover(int card) const { return useCovers_ && card >= 0 && card <= kCards && cover_[card].w > 0; }
+  static const char* artName(int card);  // (smb1, lostlevels, smb2, smb3, allstars, smw)
+  bool hasCover(int card) const { return useCovers_ && card >= 0 && card < kSlots && cover_[card].w > 0; }
 
 private:
   struct Preview {
@@ -75,15 +80,22 @@ private:
     int owed = 0;               // (a card not chosen: frames still to run, see runPreviews)
   };
   int drawTurn_ = 0;  // (whose turn it is of the cards not chosen to draw a picture: see runPreviews)
-  Preview prev_[kCards + 1];
+  Preview prev_[kSlots];
   bool haveRom_ = false, exact_ = true;
-  std::string romName_, version_ = "1.1.1";
+  std::string romName_, version_ = "1.2";
+  const std::vector<uint8_t>* smwRom_ = nullptr;  // (Super Mario World's: kSmw's card)
+  bool smwExact_ = true;
+  std::string smwName_;
+  std::vector<uint8_t> smwSram_;
+  bool allStarsOnly_ = false;
+  void updateCards();  // (the cards shown: the four games or All-Stars, and SMW's if found)
+  const std::vector<uint8_t>* romFor(int card) const { return card == kSmw ? smwRom_ : rom_; }
   double par_ = 8.0 / 7.0;
   std::vector<int> cards_ = {0, 1, 2, 3};  // the cards shown
   const std::vector<uint8_t>* rom_ = nullptr;
   std::vector<uint8_t> sram_;
   int sel_ = 0, lastCard_ = 0;  // (slots: cards 0..N-1, then the buttons)
-  float anim_[kCards + 1 + kButtons] = {};
+  float anim_[kSlots + kButtons] = {};
   int repeatDir_ = 0;
   float repeatTimer_ = 0;
   float time_ = 0;  // (the chosen button's star bobs)
@@ -109,7 +121,7 @@ private:
     int w = 0, h = 0;
     int image = 0;
   };
-  Art cover_[kCards + 1], bgArt_;
+  Art cover_[kSlots], bgArt_;
   std::wstring artDir_;
   bool useCovers_ = false, useBg_ = false, coverFill_ = false;
   void readArt(Art& a, const char* name);

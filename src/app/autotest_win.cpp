@@ -158,8 +158,8 @@ void App::atRunSteps() {
     if (s.cmd == "down" || s.cmd == "up") {
       input.onKey(vkOf(a), s.cmd == "down");
     } else if (s.cmd == "game") {
-      static const char* kIds[Launcher::kCards + 1] = {"smb1", "smbll", "smb2", "smb3", "allstars"};
-      for (int i = 0; i <= Launcher::kCards; i++)
+      static const char* kIds[Launcher::kSlots] = {"smb1", "smbll", "smb2", "smb3", "allstars", "smw"};
+      for (int i = 0; i < Launcher::kSlots; i++)
         if (a == kIds[i]) launchGame(Launcher::cardGame(i));
     } else if (s.cmd == "launcher") {
       returnToLauncher();
@@ -189,7 +189,7 @@ void App::atRunSteps() {
       if (a == "close") {
         menu.closeAll();
       } else {
-        if (!menu.open()) openMenu();
+        if (!menu.open() && game) openMenu();  // (no game yet, Super Mario World on its own: the page alone)
         menuAnim = 1.0f;
         if (a == "options") menu.push(pageOptions());
         else if (a == "display") menu.push(pageDisplay());

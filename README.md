@@ -45,8 +45,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 The app is `build/SuperMarioAllStars.app`: universal (Apple silicon and Intel), macOS 11 or later.
-`.github/workflows/macos.yml` builds it on GitHub's macOS runners, signs it ad hoc and publishes a
-`macos-beta` pre-release, so no Mac is needed to make one.
+`.github/workflows/macos.yml` builds it on GitHub's macOS runners and signs it ad hoc, so no Mac is
+needed to make one (the zip is the run's artifact). The macOS version is by peiikai.
 
 ## Running
 Put the ROM next to the executable, in a `roms` folder beside it, or in any parent folder up to
@@ -225,7 +225,7 @@ What each page holds:
   this repository (`src/app/updatecheck.cpp`; WinHTTP on Windows, the system `curl` on Linux, `HttpURLConnection` on
   Android, from a background thread) and shows a badge when its tag is newer than the app's version; the badge, or
   *Get Version*, opens the release page. Nothing is sent but the request; nothing is downloaded or installed.
-* **Gameplay** — **NES Brick Bounce**: in Super Mario Bros. and The Lost Levels, a brick broken from below sends Mario back down as on the NES instead of letting him keep rising (BMF54123's brick fix, updated by Blittle McNilsen, written into the console's ROM while on: `SmasGame::setNesBrickBounce`). Off by default.
+* **Gameplay** — **NES Brick Bounce**: in Super Mario Bros. and The Lost Levels, a brick broken from below sends Mario back down as on the NES instead of letting him keep rising (BMF54123's brick fix, updated by Blittle McNilsen, written into the console's ROM while on: `SmasGame::setNesBrickBounce`). Off by default. **SMB2 Character Switch**: in Super Mario Bros. 2, L and R change character in the middle of a level. Off by default, not available while achievements are on.
 * **Credits** — where to find the author (YouTube, Reddit, GitHub; each opens in your browser).
 * **CO-OP GAME on the title screens** of Super Mario Bros., The Lost Levels and Super Mario Bros. 3:
   a third choice under 1 PLAYER GAME / 2 PLAYER GAME (MARIO GAME / LUIGI GAME; in SMB3 a fourth,

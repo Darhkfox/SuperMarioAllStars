@@ -74,6 +74,21 @@ const Look kLooks[] = {
     {"smb3_music", kMoon, nullptr, 0},        {"smb3_rock", kBurst, nullptr, 0},
     {"smb3_enemies", kStar, nullptr, 1},
 
+    {"smw_koopaling", kCastle, nullptr, 0},   {"smw_koopalings", kCastle, nullptr, 2},
+    {"smw_bowser", kCrown, nullptr, 2},       {"smw_palaces", kBlock, nullptr, 1},
+    {"smw_starworld", kStar, nullptr, 1},     {"smw_special", kText, "WOW", 1},
+    {"smw_specials", kTrophyStar, nullptr, 2}, {"smw_exits", kText, "96", 3},
+    {"smw_ghost", kMask, nullptr, 0},         {"smw_fortress", kFire, nullptr, 0},
+    {"smw_keyhole", kDoor, nullptr, 1},       {"smw_yoshi", kEgg, nullptr, 0},
+    {"smw_yoshis", kEgg, nullptr, 2},         {"smw_berries", kDrop, nullptr, 0},
+    {"smw_cape", kWing, nullptr, 0},          {"smw_balloon", kCloud, nullptr, 1},
+    {"smw_stomps", kText, "1UP", 1},          {"smw_star", kStar, nullptr, 0},
+    {"smw_spin", kBurst, nullptr, 0},         {"smw_dragon", kCoin, nullptr, 1},
+    {"smw_moon", kMoon, nullptr, 1},          {"smw_coins", kCoin, nullptr, 0},
+    {"smw_bonus", kTrophyStar, nullptr, 1},   {"smw_lives", kText, "99", 1},
+    {"smw_luigi", kText, "2P", 0},            {"smw_flawless", kShield, nullptr, 2},
+    {"smw_enemies", kBoot, nullptr, 1},
+
     {"smas_allstar", kTrophyStar, nullptr, 2}, {"smas_complete", kTrophy, nullptr, 3},
 };
 
@@ -301,6 +316,7 @@ Col gameColour(GameId g) {
     case GameId::SMBLL: return hex(0x1F9D66);
     case GameId::SMB2: return hex(0x3460D0);
     case GameId::SMB3: return hex(0xE07A12);
+    case GameId::SMW: return hex(0x47ADF5);
     default: return hex(0x7B3FC4);
   }
 }
@@ -311,6 +327,7 @@ const char* gameTag(GameId g) {
     case GameId::SMBLL: return "LL";
     case GameId::SMB2: return "SMB2";
     case GameId::SMB3: return "SMB3";
+    case GameId::SMW: return "SMW";
     default: return "ALL";
   }
 }

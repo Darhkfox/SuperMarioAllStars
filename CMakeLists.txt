@@ -35,6 +35,8 @@ set(CORE_SOURCES
   src/game/palette.cpp
   src/game/smb3.cpp
   src/game/smb3coop.cpp
+  src/game/smw.cpp
+  src/game/smwcoop.cpp
   src/game/smb2.cpp
 )
 
@@ -81,6 +83,43 @@ add_custom_command(TARGET SuperMarioAllStars POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/third_party/slang-shaders $<TARGET_FILE_DIR:SuperMarioAllStars>/shaders
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/release/README.txt $<TARGET_FILE_DIR:SuperMarioAllStars>
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/third_party/librashader/LICENSE.md $<TARGET_FILE_DIR:SuperMarioAllStars>/librashader-LICENSE.md)
+# Super Mario World on its own: the same app built with SMAS_SMW_ONLY (its card
+# alone, no All-Stars ROM, smw_port.ini; see src/app/edition.h), into build/smw.
+add_executable(SuperMarioWorld WIN32
+  src/app/app.cpp
+  src/app/app_win.cpp
+  src/app/autotest_win.cpp
+  src/app/sys_win.cpp
+  src/app/config.cpp
+  src/app/input.cpp
+  src/app/audio.cpp
+  src/app/video.cpp
+  src/app/menu.cpp
+  src/app/launcher.cpp
+  src/app/canvas_d2d.cpp
+  src/app/utf8.cpp
+  src/app/achstore.cpp
+  src/app/monitors.cpp
+  src/app/music.cpp
+  src/app/slang.cpp
+  src/app/imageload.cpp
+  src/app/msupack.cpp
+  src/app/achexport.cpp
+  src/app/updatecheck.cpp
+  src/app/smw.rc
+)
+target_compile_definitions(SuperMarioWorld PRIVATE SMAS_SMW_ONLY)
+target_include_directories(SuperMarioWorld PRIVATE third_party/stb)
+target_link_libraries(SuperMarioWorld smascore
+  d3d11 dxgi d3dcompiler d2d1 dwrite xaudio2 xinput dinput8 dxguid winmm comdlg32 shell32 ole32 user32 gdi32 winhttp)
+set_target_properties(SuperMarioWorld PROPERTIES OUTPUT_NAME "SuperMarioWorld" RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/smw)
+target_link_options(SuperMarioWorld PRIVATE /MANIFEST:NO)
+add_custom_command(TARGET SuperMarioWorld POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/third_party/librashader/librashader.dll $<TARGET_FILE_DIR:SuperMarioWorld>
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/third_party/fonts/LuckiestGuy-Regular.ttf $<TARGET_FILE_DIR:SuperMarioWorld>
+  COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/third_party/slang-shaders $<TARGET_FILE_DIR:SuperMarioWorld>/shaders
+  COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/release/README_SMW.txt $<TARGET_FILE_DIR:SuperMarioWorld>/README.txt
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/third_party/librashader/LICENSE.md $<TARGET_FILE_DIR:SuperMarioWorld>/librashader-LICENSE.md)
 elseif(APPLE)
   # macOS: the same SDL sound / controller layer as Android and Linux, with
   # its own entry (src/platform/macos) and Metal video (no OpenGL). Built as
@@ -104,7 +143,7 @@ elseif(APPLE)
     set(SDL_LIB SDL2::SDL2)
   endif()
   target_compile_options(smascore PRIVATE -O2)
-  add_executable(smastool tools/smastool.cpp)
+  add_executable(smastool EXCLUDE_FROM_ALL tools/smastool.cpp)
   target_link_libraries(smastool smascore)
   set(MAC_RESOURCES
     ${CMAKE_SOURCE_DIR}/third_party/fonts/LuckiestGuy-Regular.ttf

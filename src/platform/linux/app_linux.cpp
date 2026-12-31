@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <cwctype>
 #include <mutex>
 #include <string>
@@ -19,6 +20,7 @@
 #include "app/app.h"
 #include "app/sys.h"
 #include "app/vkeys.h"
+#include "core/png.h"
 
 std::string g_fontDir;
 
@@ -87,6 +89,10 @@ std::mutex g_pickLock;
 std::string g_picked;
 std::atomic<int> g_pickState{0};  // 0 idle, 1 open, 2 answered
 
+// --shot <file.png> [seconds]: the window's picture saved after a while (2 s), then quit (for testing).
+std::string g_shotPath;
+double g_shotAfter = 2.0;
+
 std::string runDialog(const char* cmd) {
   std::string out;
   FILE* p = popen(cmd, "r");
@@ -99,13 +105,17 @@ std::string runDialog(const char* cmd) {
 }
 
 // A file given (picked, dropped or on the command line): copied into the
-// data folder's "roms" if it is the ROM. True if it was.
-bool takeRom(const std::wstring& data, const std::string& path) {
+// data folder's "roms" if it is a ROM the game wants. Which it was.
+enum { kNoRom = 0, kAllStarsRom = 1, kWorldRom = 2 };
+int takeRom(const std::wstring& data, const std::string& path) {
   std::vector<uint8_t> d;
-  if (path.empty() || !readAll(widenUtf8(path), d) || !isSmasRom(d, nullptr)) return false;
+  if (path.empty() || !readAll(widenUtf8(path), d)) return kNoRom;
+  const int kind = isSmasRom(d, nullptr) ? kAllStarsRom : isSmwRomFile(d, nullptr) ? kWorldRom : kNoRom;
+  if (kind == kNoRom) return kNoRom;
   std::wstring dir = pathJoin(data, L"roms");
   makeDirs(narrowUtf8(dir));
-  return writeAll(pathJoin(dir, L"Super Mario All-Stars (USA).sfc"), d.data(), d.size());
+  const wchar_t* name = kind == kWorldRom ? L"Super Mario World (USA).sfc" : L"Super Mario All-Stars (USA).sfc";
+  return writeAll(pathJoin(dir, name), d.data(), d.size()) ? kind : kNoRom;
 }
 }  // namespace
 
@@ -139,7 +149,7 @@ void App::applyDisplayMode() {
   }
 }
 
-bool App::findRom(std::wstring* out) {
+bool App::findRom(std::wstring* out, RomCheck accept) {
   for (const std::wstring& dir : romDirs(exeDir)) {
     std::vector<std::wstring> names;
     if (!listFiles(dir, names)) continue;
@@ -147,7 +157,7 @@ bool App::findRom(std::wstring* out) {
       if (!hasRomExt(n)) continue;
       std::wstring p = pathJoin(dir, n);
       std::vector<uint8_t> data;
-      if (readAll(p, data) && isSmasRom(data, nullptr)) {
+      if (readAll(p, data) && accept(data, nullptr)) {
         *out = p;
         return true;
       }
@@ -163,12 +173,14 @@ void App::pickRom() {
   if (window && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)) SDL_MinimizeWindow(window);
   std::thread([]() {
     std::string r = runDialog(
-        "zenity --file-selection --title='Choose the Super Mario All-Stars (USA) ROM' "
+        "zenity --file-selection --multiple --separator='|' "
+        "--title='Choose the Super Mario All-Stars (USA) ROM (and Super Mario World, if you have it)' "
         "--file-filter='SNES ROM | *.sfc *.smc *.SFC *.SMC' 2>/dev/null");
     if (r.empty())
       r = runDialog(
-          "kdialog --title 'Choose the Super Mario All-Stars (USA) ROM' --getopenfilename \"$HOME\" "
-          "'*.sfc *.smc *.SFC *.SMC' 2>/dev/null");
+          "kdialog --multiple --separate-output "
+          "--title 'Choose the Super Mario All-Stars (USA) ROM (and Super Mario World, if you have it)' "
+          "--getopenfilename \"$HOME\" '*.sfc *.smc *.SFC *.SMC' 2>/dev/null");
     std::lock_guard<std::mutex> lock(g_pickLock);
     g_picked = r;
     g_pickState = 2;
@@ -189,12 +201,28 @@ void App::pollPick() {
     menu.notify("No file chosen - or put the ROM in " + narrowUtf8(pathJoin(exeDir, L"roms")), 5.0f);
     return;
   }
-  if (!takeRom(exeDir, picked)) {
-    menu.notify("That isn't the Super Mario All-Stars (USA) ROM", 4.0f);
+  // (several may be chosen: zenity's set apart by |, kdialog's a line each)
+  int kinds = kNoRom;
+  for (size_t i = 0; i <= picked.size();) {
+    const size_t e = std::min(picked.find_first_of("|\n", i), picked.size());
+    kinds |= takeRom(exeDir, picked.substr(i, e - i));
+    i = e + 1;
+  }
+  romsTaken(kinds);
+}
+
+// ROMs just copied in (see takeRom; the kinds together): used at once. Super
+// Mario World's switches the game on, if it was off for want of it.
+void App::romsTaken(int kinds) {
+  if (kinds == kNoRom) {
+    menu.notify("That isn't the Super Mario All-Stars (USA) or Super Mario World (USA) ROM", 4.0f);
     return;
   }
-  romPoll = 0;
-  pollRom(0);
+  if (kinds & kAllStarsRom) {
+    romPoll = 0;
+    pollRom(0);
+  }
+  if ((kinds & kWorldRom) && smwRomData.empty()) setSmwEnabled(true);
 }
 
 // (The covers and background go in the covers folder: Options > Launcher >
@@ -219,6 +247,18 @@ void App::touchFrame() {
   } else if (inLauncher && tapped) {
     launcherTap = launcher.tap(x, y);
   }
+}
+
+// --game smb1|smbll|smb2|smb3|allstars|smw: straight into it, as on Windows.
+void App::startChosen() {
+  if (startGame.empty()) return;
+  if (startGame == L"smw") {
+    if (loadSmwRom()) launchGame(GameId::SMW);
+    return;
+  }
+  static const wchar_t* const kIds[Launcher::kCards + 1] = {L"smb1", L"smbll", L"smb2", L"smb3", L"allstars"};
+  for (int i = 0; snes && i <= Launcher::kCards; i++)
+    if (startGame == kIds[i]) launchGame(Launcher::cardGame(i));
 }
 
 bool App::init() {
@@ -246,7 +286,8 @@ bool App::init() {
   makeDir(saveDir);
   makeDir(pathJoin(exeDir, L"roms"));
   if (!cfg.load(configPath)) cfg.save(configPath);
-  cfg.vsync = true;
+  // (VSync as set: off, frames timed by the clock, see run. It was forced on
+  // here, and saved back, issue #43.)
 
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -288,6 +329,7 @@ bool App::init() {
   if (haveRom) romReady();
   applyConfig();
   inLauncher = true;
+  startChosen();
   if (!achStore.noticeShown) {
     achStore.noticeShown = true;
     achStore.save();
@@ -320,9 +362,19 @@ void App::run() {
   const Uint64 freq = SDL_GetPerformanceFrequency();
   Uint64 last = SDL_GetPerformanceCounter();
   const double period = 1.0 / Snes::kFrameRate;
+  const Uint64 started = last;
+  auto testShot = [&]() {  // (see g_shotPath)
+    if (g_shotPath.empty() || (double)(SDL_GetPerformanceCounter() - started) / freq < g_shotAfter) return;
+    std::vector<uint32_t> px;
+    int w = 0, h = 0;
+    const bool ok = video.capture(px, &w, &h) && writePng(g_shotPath, px.data(), w, h, w);
+    logf(ok ? "shot saved: %s" : "shot failed: %s", g_shotPath.c_str());
+    running = false;
+  };
   float intervals[48] = {};
   int nIntervals = 0;
   Uint64 statsAt = last;
+  int swapSet = -1;  // (the swap interval set: follows cfg.vsync)
   while (running) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
@@ -357,12 +409,7 @@ void App::run() {
         }
         case SDL_DROPFILE:
           if (e.drop.file) {
-            if (takeRom(exeDir, e.drop.file)) {
-              romPoll = 0;
-              pollRom(0);
-            } else {
-              menu.notify("That isn't the Super Mario All-Stars (USA) ROM", 4.0f);
-            }
+            romsTaken(takeRom(exeDir, e.drop.file));
             SDL_free(e.drop.file);
           }
           break;
@@ -399,6 +446,34 @@ void App::run() {
       int di = SDL_GetWindowDisplayIndex(window);
       if (SDL_GetCurrentDisplayMode(di < 0 ? 0 : di, &m) == 0 && m.refresh_rate > 0) hz = m.refresh_rate;
     }
+    // (also after the GL context is made again, which sets it to 1)
+    if (swapSet != (cfg.vsync ? 1 : 0) || SDL_GL_GetSwapInterval() != swapSet) {
+      swapSet = cfg.vsync ? 1 : 0;
+      SDL_GL_SetSwapInterval(swapSet);
+      logf("vsync %s", swapSet ? "on" : "off");
+    }
+    if (!cfg.vsync) {
+      // VSync off: the game's 60.1 frames a second by the clock, the pass
+      // sleeping till the next is due (the display shows what it gets).
+      if (pacing.mode != kPaceTimer) {
+        pacing = Pacing();
+        pacing.mode = kPaceTimer;
+      }
+      pacing.hz = hz;
+      pacing.accum += std::min(dt, 0.25);  // (a stall: resumed, not caught up)
+      int frames = 0;
+      while (pacing.accum >= period) {
+        pacing.accum -= period;
+        frames++;
+      }
+      frame(dt, std::min(frames, 3));
+      render();
+      testShot();
+      video.present();
+      const double wait = period - pacing.accum;
+      if (wait > 0.002) SDL_Delay((Uint32)((wait - 0.001) * 1000.0));
+      continue;
+    }
     if (pacing.mode != kPaceVsync || lockedRefreshes(hz) != pacing.perFrame) {
       pacing = Pacing();
       pacing.mode = kPaceVsync;
@@ -430,6 +505,7 @@ void App::run() {
     frames = std::min(frames, 3);
     frame(dt, frames);
     render();
+    testShot();
     video.present();
     // (sound running dry, for reports: logged every 10 s when it happened)
     if (now - statsAt > freq * 10) {
@@ -447,8 +523,16 @@ int main(int argc, char** argv) {
   SDL_SetMainReady();
   std::unique_ptr<App> app = std::make_unique<App>();
   g_app = app.get();
-  // (a ROM given on the command line, or dropped on the AppImage: kept for next time)
-  if (argc > 1) takeRom(widenUtf8(dataDir()), argv[1]);
+  for (int i = 1; i < argc; i++) {
+    if (!strcmp(argv[i], "--game") && i + 1 < argc) {
+      app->startGame = widenUtf8(argv[++i]);
+    } else if (!strcmp(argv[i], "--shot") && i + 1 < argc) {
+      g_shotPath = argv[++i];
+      if (i + 1 < argc && atof(argv[i + 1]) > 0) g_shotAfter = atof(argv[++i]);
+    } else {  // (a ROM given on the command line, or dropped on the AppImage: kept for next time)
+      takeRom(widenUtf8(dataDir()), argv[i]);
+    }
+  }
   int rc = 0;
   if (!app->init()) rc = 1;
   else app->run();

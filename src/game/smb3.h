@@ -6,6 +6,7 @@
 #include <map>
 #include <string>
 #include "core/snes.h"
+#include "game/earlyhold.h"
 #include "game/spawncatchup.h"
 
 // Scroll adjustment keeping a parallax layer consistent with a shifted view
@@ -32,6 +33,18 @@ public:
   bool coopMidTurn() const;  // (Luigi's variables in: see smb3coop.cpp)
   void coopCheats(uint32_t f);  // (the star, flight and P cheats for Luigi too)
   void coopPoke(uint32_t adr, uint8_t v);  // (testing: one of Luigi's variables)
+  int coopPeek(uint32_t adr) const;        // (... -1: not one of them)
+  // Co-op's Bubbles option (see smb3coop.cpp, "Bubbles"): one left behind,
+  // back after losing a life, or asking (L / R) floats in a bubble to the
+  // other till he pops it (B / A, or the other's touch).
+  bool bubble = true;
+  // Co-op's Brothers Collide option (see smb3coop.cpp, "Brothers Collide"):
+  // one landing on the other's head bounces off; Y picks the other up.
+  bool collide = false;
+  // Co-op's Double Items option: a block's item comes out twice (see smb3coop.cpp, "Double Items").
+  bool doubleItems = false;
+  void drawBubble(uint32_t* frame, int height, int bright) const;
+  std::string bubbleDebug() const;
   // The title's fourth choice, CO-OP GAME (see smb3coop.cpp): drawn after each frame;
   // the pick once Start takes it (1 co-op, 0 not; -1: none since).
   void titleFrame();
@@ -44,9 +57,19 @@ public:
   // The title screen ($0100 = $20; the ending uses it too, with $070A = 2):
   // shown wide by SmasGame::pictureRemap.
   bool pictureScreen() const { return ram(0x0100) == 0x20 && ram(0x070a) != 2; }
+  // The ending (the same mode, tileset 2): shown wide the same way (see SmasGame::pictureRemap).
+  bool endingScreen() const { return ram(0x0100) == 0x20 && ram(0x070a) == 2; }
+  bool endingRoom() const { return endingScreen() && ram(0x0217) == 0; }  // (... its first screen: the Princess's room, the curtain)
   // The spade game (tileset $0F): a framed picture on black whose slider rows
   // scroll by raster splits; shown wide the same way, its black carried on.
   bool spadeScreen() const { return ram(0x070a) == 0x0f && ram(0x0100) == 0xc0; }
+  // ... while its room opens (NMI mode $00, the N-Spade's too) and while the
+  // sliders fade in (tileset $10, before their own mode, $40): wide as the rest.
+  bool spadeOpening() const {
+    return (ram(0x070a) == 0x0f && ram(0x0100) == 0x00) || (ram(0x070a) == 0x10 && ram(0x0100) == 0xc0);
+  }
+  // The N-Spade card game's board (tileset $11): a picture in a striped frame, shown wide the same way.
+  bool cardScreen() const { return ram(0x070a) == 0x11 && ram(0x0100) == 0xc0; }
   // The battle game (tileset $12): one screen that wraps round, the players
   // leaving one side coming back in at the other.
   bool battleScreen() const { return ram(0x070a) == 0x12 && ram(0x0100) == 0xc0; }
@@ -71,6 +94,9 @@ public:
 
   // level select: level 0 = world map, 1..10 = numbered levels, 11..13 = fortresses
   bool atTitle() const;
+  bool titleShow(uint32_t pc);  // (the title's show drawn into the margins; see there)
+  void placePlayer(int base, int x, int at, int m);
+  void endWalk(uint32_t pc);  // (the ending: the player walks in from the wide view's edge)
   void requestWarp(int world, int level);
   // Forget per-session state (pending warp, view glide, layer-speed samples):
   // state load, reset. Learned layer speeds per tileset are kept.
@@ -79,10 +105,14 @@ public:
     input_ = 0;
     viewInit_ = false;
     levelShown_ = false;
+    titleExtra_[0] = titleExtra_[1] = kTitleGone;
+    titleSlide_ = 0;
+    titleSaved_ = -1;
     irisR_ = -1;
     holdInit_ = false;
     adoptPending_ = false;
     for (auto& h : held_) h = kFree;
+    early_.reset();
     forgetParked();
     forgetHeldControls();
     drawing_ = -1;
@@ -99,12 +129,20 @@ public:
     lastSpeed_ = rampFrames_ = 0;
     ramping_ = false;
     for (int8_t& d : deleteRange_) d = -1;
+    for (bool& b : lost43_) b = false;
+    for (int16_t& v : swing_) v = 0;
+    for (int16_t& v : late_) v = 0;
+    for (int16_t& v : since43_) v = 0;
+    for (uint8_t& b : beatOwed_) b = 0;
+    beatWait_ = 0;
+    std::memset(more_, 0, sizeof(more_));
   }
   bool warpPending() const { return warpStage_ != 0; }
   bool overridesInput() const { return warpStage_ != 0; }
   uint16_t inputOverride() const { return input_; }
   std::string takeMessage();  // warp result message for the UI (empty if none)
   std::string debug() const;
+  std::string fillDebug(int side) const;  // (the margin fill's rows and the end's first columns: smastool s3fill)
   std::string verifyLines();  // development self-check (smastool verifywide)
   // Widescreen state kept in save states (see SmasGame::saveExt).
   void saveExt(std::vector<uint8_t>& out) const;
@@ -126,15 +164,77 @@ private:
   bool battleRoom_ = false;   // ... a map battle's (dimmed: see beginLine)
   bool endPiece_ = false; // an end piece carried on is in the game's own 256 px (see fetchWideTile)
   bool carriesEnd(int side, int row) const;
+  bool pauseUp_ = false;  // paused as this frame began (see drawBubble)
+  bool carriesPiece(int side, int row) const;  // (the same in a single-page room carried on)
+  // A vertical area's margins (see planVertical): per metatile, the one most
+  // often beside it on its left / right in the area (-1 none), and its open space
+  int16_t vLeft_[512] = {}, vRight_[512] = {};
+  int vOpen_ = -1;
+  std::map<uint32_t, int16_t> vNext_;  // (... given the one on its other side too: side << 18 | tile << 9 | that one)
+  void planVertical();
+  int verticalTile(int ty, int screenX, uint16_t* entry) const;
   // an airship boss room's scenery (its cabin), per tile row of its picture:
   // the run of columns repeating by cabinP_ (0: none) from cabinS_
   uint8_t cabinP_[32] = {}, cabinS_[32] = {};
   void planCabin(const Ppu& ppu);
   bool gameplay_ = false;
   bool spade_ = false;  // the Spade bonus game, shown wide (see frameStart)
+  bool splitFloor_ = false;  // the level's NMI mode is $A0: its floor has a scroll of its own (see findWallsIn)
   bool inPlayer_ = false;
   // co-op (see smb3coop.cpp)
   bool coop_ = false, p2Valid_ = false, p2Drawn_ = false;
+  // (Bubbles: the second slot's brother in one; where (level X, Y); its
+  // frames; a death's wait; held at the edge, by turn; who asked (-1 none,
+  // 0 the game's player, 1 the second); his first frame in it runs his
+  // update once for a pose (settle), whose sprites then move with it, at
+  // these offsets from him (kBubHidden: not shown))
+  bool bub_ = false, bubSettle_ = false, bubFaceRight_ = true;
+  int bubSettleTries_ = 0;  // (settle frames with none of his sprites drawn: see coopExec)
+  // (the last pose of his drawn whole, for a bubble started with both off the screen: see coopExec)
+  int16_t poseOffX_[12] = {}, poseOffY_[12] = {};
+  uint8_t poseOam_[48] = {};
+  int poseForm_ = -1;  // (-1 none, 0 small, 1 big)
+  int bubX_ = 0, bubY_ = 0, bubT_ = 0, bubWait_ = 0, bubPin_[2] = {}, bubWant_ = -1, bubGroundY_ = 0;
+  int16_t bubOffX_[12] = {}, bubOffY_[12] = {};
+  uint16_t bubPrevIn_[2] = {}, bubNew_[2] = {};
+  uint32_t bubMade_ = 0, bubPops_ = 0;
+  int lastDrawCam_ = 0, lastDrawCamY_ = 0;  // (Mario's camera his sprites were last put on: see coopExec)
+  struct BubShot {
+    bool on = false;
+    int x = 0, y = 0;
+  };
+  BubShot bubHist_[3];
+  bool bubCan(int who) const;
+  // (hidden in Boss Bass: his Y's high byte 8, past any level that isn't a vertical one)
+  bool coopSwallowed(int y) const { return !vertical_ && y >= 0x700; }
+  bool coopInWall(int x, int y, bool small) const;  // (a brother there, some of him in something solid)
+  void coopOutOfWall();                             // (the second slot's, let go: the nearest place clear of it)
+  void bubbleCheck();
+  void bubbleFrame();
+  void bubbleStart(int x, int y);
+  void bubblePop(bool hop);
+  void bubbleApply();
+  void bubbleSprites();
+  void bubbleShot();
+  // (Brothers Collide: the bubble's machinery carries one too, carry_ set: held
+  // in front of the other, no ring; each one's feet last frame, by slot; a
+  // moment after a throw or a bounce without another; counts)
+  bool carry_ = false;
+  int bumpFeet_[2] = {-1, -1}, bumpWait_ = 0, carryBlink_ = 0;
+  uint32_t bumps_ = 0, carries_ = 0, throws_ = 0;
+  bool collideCan() const;
+  void bumpCheck();
+  void carryFrame();
+  void carryEnd(int how);  // (0 dropped, 1 thrown, 2 wriggled free)
+  // (Double Items: the block's item as it came out (type, place); the second
+  // due, out (its collection makes no third); counts)
+  uint8_t dblType_ = 0;
+  int dblX_ = 0, dblY_ = 0;
+  bool dblArmed_ = false, dblDue_ = false, dblOut_ = false;
+  uint32_t doubles_ = 0;
+  bool doubleItem(bool got);
+  void doubleFrame();
+  void coopSwapPlain();
   bool ballChecked_ = false;  // the cannonball's full side-touch test passed (kBallHurt)
   int coopTurn_ = 0;
   unsigned areaStamp_ = 0, p2Area_ = ~0u;
@@ -155,17 +255,31 @@ private:
   void coopSync();
   bool coopExec();
   void coopOam(Ppu& ppu);
+  // (the NMI's pose tile stream during his turn: the game's player's put in for it)
+  bool poseSwapped_ = false;
+  uint32_t poseSwaps_ = 0, poseCalls_ = 0;  // (testing: how often)
+  uint8_t poseHold_[13] = {};
+  void poseStreamBefore();
+  void poseStreamAfter();
   std::string coopDebug() const;
   // objects meet the nearer player: Luigi's variables in for its update (see coopObjBefore)
   uint8_t objOwner_[8] = {};  // (1: Luigi, last frame)
   int objSwapped_ = -1;       // the slot running with Luigi's variables in
+  // (the goal card taken: from then on it meets the game's player only, the
+  // one who took it (made so, see goalTaken); his walk off and its stop)
+  bool goalTaken_ = false, goalSwapDue_ = false;
+  int goalLastX_ = -1;  // (the walker's X last frame: the other carried on with him at the end)
+  int goalOtherX_ = -1;  // (the other's X before his last turn: stopped by the end's walls, or not)
+  int goalWait_ = 0;    // (frames the walker, off the view, has waited for the other: see goalWaits)
+  bool goalWaits() const;
+  int goalBehind() const;
+  void goalTaken();
   std::vector<uint8_t> objSave_;
   void coopObjBefore();
   void coopObjAfter();
   void coopTakeOver();
   bool coopCanBring(int who) const;
-  bool coopIdleSafe() const;
-  int coopIdleOne() const;
+  bool coopFallen(int who);
   bool kingFrame_ = false;
   bool departure_ = false;
   uint8_t stageHold_ = 0;  // ($055A before his turn: see coopExec)  // (the airship's departure scene: see coopExec)  // (the King's room's scene ran this frame: see coopOam)
@@ -173,6 +287,9 @@ private:
   void coopPlatBefore();
   bool coopPlatAfter();
   bool coopTiles();
+  void coopQuietDeath();  // (a brother's death while the other plays on: no tune, see smb3coop.cpp)
+  bool mapSuitSeen_ = false;  // (on the map since the last level: see coopLevelOver)
+  uint8_t mapSlotSuit_ = 0;
   bool coopAutoCarry();
   bool carryPhase_ = false;
   uint8_t carryHold_[5] = {};
@@ -181,6 +298,7 @@ private:
   std::vector<uint8_t> platBefore_, platAfter_, platNear_;
   uint16_t platCall_ = 0x90ec, platRet_ = 0x906d;  // (the object update's JSR target and return: see kObjUpdate)
   uint8_t pipeHold_[5] = {};
+  uint8_t maskOam_[32] = {}, maskOamHi_[8] = {};  // (the pipe's cover before Luigi's turn: see coopExec)
   void coopSpecBefore();  // (the same for the special objects: projectiles, the wand)
   void coopSwapIn(int id);
   void coopHoldCopy();
@@ -191,7 +309,7 @@ private:
   uint8_t musicTrack_ = 0;
   uint8_t deathBf_ = 0, deathFlag_ = 0, deathTrack_ = 0;  // (before one of his turns: see coopDeathBefore)
   uint8_t deathPSwitch_ = 0;
-  uint8_t tickHold_[7] = {};  // (kTickOnce before his turn)
+  uint8_t tickHold_[8] = {};  // (kTickOnce before his turn)
   bool coinHeld_ = false;
   uint8_t launchHold_ = 0;  // (a note block's launch before his turn: see coopExec)     // (a coin already taken this frame, before his turn: see kCoinCount)
   void coopDeathBefore();
@@ -229,6 +347,9 @@ private:
   // while none plays; apuSnap_: the one a death's tune ends back at, the music
   // going on from where it stopped rather than starting again).
   std::vector<uint8_t> lastApu_, apuSnap_;
+  // (... and an MSU-1 pack's chip with it: a patch plays the death's tune as
+  // a track of its own, which ended in silence, the area's never back)
+  std::vector<uint8_t> lastMsu_, msuSnap_;
   uint64_t coopMask2_[2] = {};      // the game's player's sprite entries, recoloured Luigi's
   uint16_t slotPal_[16] = {};
   void coopSwapRoles();
@@ -276,6 +397,7 @@ private:
     bool wall = false;  // a wall's blocks carried on: kept, not taken for coins and bricks
     int8_t from = -1;   // or as row `from` is (a wall's blocks above it, carried down)
     bool open = false;  // mirrored over a floor: nothing to stand on (see planFill)
+    bool body = false;  // a platform's body under its top, carried on as its inside (see planFill)
   };
   bool hardTile(int t) const;  // solid all round, as the game tells it
   bool standTile(int t) const;  // ... solid from above at least
@@ -290,6 +412,9 @@ private:
   // the shared item tiles: coins ($40) and blocks (? blocks, bricks, note
   // and wood blocks: $60-$7F)
   static bool isItem(int t) { return t == 0x40 || (t >= 0x60 && t <= 0x7f); }
+  // An item block once it has been hit ($5F, the plain block left behind): past
+  // a level's end it is no more shown a second time than the block it was.
+  static bool isSpent(int t) { return t == 0x5f; }
   // pipes ($AD-$BF in every level tileset: tops, bodies, horizontal ends)
   static bool isPipe(int t) { return t >= 0xad && t <= 0xbf; }
   void planFill();
@@ -305,6 +430,9 @@ private:
   uint8_t ram(uint16_t a) const { return snes_.wram[a]; }
   int ext_ = 0;  // requested margin per side (the view window may shift it)
   int want_ = 0;
+  // (a state taken up in the title's show: a player off the picture is past the margin, not standing at the stop)
+  static constexpr int kTitleGone = 1024;
+  int titleExtra_[2] = {kTitleGone, kTitleGone}, titleSlide_ = 0, titleSaved_ = -1, titleSavedX_ = 0;  // (see titleShow)
   bool active_ = false;
   int viewExt_ = 0;
   bool viewInit_ = false;
@@ -320,7 +448,7 @@ private:
     int tile = -1;  // or this metatile (beyond a thin wall: the walls' material)
     int edge = 0;   // the wall's outer edge (x): past it, what the wall hides
     // ... but in rows with a floor through the wall, its columns from
-    // bandS[row], bandP[row] of them (1-2; 0: none), carried on
+    // bandS[row], bandP[row] of them (1-2, a split floor's up to 8; 0: none), carried on
     int16_t bandS[kFillRows] = {};
     int8_t bandP[kFillRows] = {};
   };
@@ -328,7 +456,8 @@ private:
   bool boxed_ = false;  // ... and a room between them, the view centred on it
   int boxCentre_ = 0;
   void findWalls();
-  void findWallsIn();
+  void findWallsIn(int ahead = -1);
+  int bossWall() const;  // the wall of a Boom-Boom's screen ahead, its column (-1: none)
   bool wallsStale_ = false;  // a new area: the walls found are the last one's (see findWalls)
   bool easing_ = false;  // moving back to the normal view after auto-scroll
   bool roomGlide_ = false;  // ... or into or out of a room (see findWalls): steadily
@@ -338,13 +467,17 @@ private:
   bool autoscrollBounds();  // exec hooks: auto-scroll player bounds (wide),
   bool edgeDeath();         // pushed off the right side,
   bool offscreenGate();             // off-screen tests before interactions
+  bool cannonGate(uint32_t pc);     // cannons firing only on the 4:3 screen
+  bool cannonPuff(uint32_t pc);     // a cannon's puff of smoke at its true X
+  int16_t puffRel_[2] = {};         // (its screen X, as the wide view has it: see cannonPuff)
+  uint8_t puffKnown_ = 0;
   bool viewGate(uint32_t pc);       // more of them, with the enemies active in full view
   bool inWideView(int slot) const;  // slot's object horizontally inside the wide view
   // Auto-scroll: objects the wide range spawns before the 4:3 game would, kept
   // on the 4:3 game's timeline (see kObjUpdate in smb3.cpp).
   bool holdBefore();  // true: skip the object's update this frame
   void holdAfter();
-  enum : int8_t { kFree, kWaiting, kAhead, kLast };  // held_
+  enum : int8_t { kFree, kWaiting, kAhead, kLast, kSwing };  // held_
   struct Hold {
     uint8_t state;
     uint8_t vars[7];  // kObjVars, as its initialisation left them
@@ -353,6 +486,9 @@ private:
   void captureHold(int slot);
   int framesToSpawn(int col) const;
   int8_t held_[8] = {};
+  // ... and on normal scrolling, the enemies' starts kept for their time.
+  EarlyHold early_;
+  struct EarlyObj;  // (one object, for it)
   bool holdCaptured_[8] = {};
   Hold hold_[8] = {};
   // The game has five slots for level objects. An object waiting beyond the
@@ -368,21 +504,53 @@ private:
   struct Retry {
     uint8_t idx;
     int16_t col;
-    uint8_t tries;
+    uint8_t tries;  // (and kOwed: the 4:3 game had a slot for it, see dueColumn)
   };
-  static constexpr int kMaxRetry = 8;
+  static constexpr uint8_t kOwed = 0x80;
+  static constexpr int kMaxRetry = 16;
   Retry retry_[kMaxRetry] = {};
+  // Cheep-Cheeps swim into the view rather than appear in it (see swimIn).
+  bool wayIn(int col, int y, int* x, int* toY) const;
+  bool mayCome(int idx, int col) const;
+  void swimIn();
+  bool cheepEvent();
   int retryCount_ = 0;
   bool returning_[8] = {};  // spawned again after being parked
   bool optional_[8] = {};   // shown in the margins before the 4:3 game has it
   uint8_t spawnerMade_ = 0;  // slots the level's spawner has just filled (bit per slot; see holdBefore)
   bool optNormal_[8] = {};  // ... in a level with normal scrolling
   int8_t deleteRange_[5] = {-1, -1, -1, -1, -1};  // each object's off-screen delete range (see kDeleteRange)
+  bool lost43_[5] = {};  // the 4:3 game has deleted it (see holdBefore)
+  // The platforms that swing to and fro, kept in step on auto-scroll (kSwing).
+  struct Swing;
+  bool swings(int slot) const;
+  bool flies(int slot) const;
+  bool tailFor(int idx);
+  Swing swingAt(int slot, int n, int k) const;
+  int swingPeriod(int slot) const;
+  void setSwing(int slot, const Swing& to, int moved);
+  void keepSwing(int slot);
+  int16_t swing_[5] = {};    // (how far on it is, in frames from its start)
+  int16_t late_[5] = {};     // (just spawned, that many frames after the 4:3 game)
+  uint8_t beatOwed_[0x30] = {}, beatWait_ = 0;  // cannons just spawned, by level object (see cannonBeats)
+  int16_t since43_[0x30] = {};  // auto-scroll: frames since the 4:3 game had each level object, from 1
+  void count43();
+  bool standsBy(int slot) const;
+  bool coopOther(int* x, int* y) const;  // (co-op: where the second player is, in play)
+  void freeTail(int slot);
+  void cannonBeat(int slot);
+  void cannonBeats();
+  int seenX_ = -1;  // (the player's own X, while an object starting up is shown him elsewhere: see holdBefore)
+  void seenBack();
+  uint8_t more_[5][6] = {};  // (what else of an object held at its start stays as it was: EarlyObj::keep)
+  int ahead43(bool left, int col43) const;
   bool park(int slot);
   bool dueColumn(int* col);
+  bool evictUnseen();
   bool evictOptional();
   bool evictHidden(int need);
   bool evict(int s, bool gone);
+  bool past43(int s, int vx, int slack) const;
   bool gone43(int s, int vx) const;
   int outside(int vx) const;
   void leadIn(int slot);

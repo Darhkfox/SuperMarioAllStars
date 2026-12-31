@@ -21,7 +21,7 @@ struct AchievementDef {
   bool set = false;     // progress is a bit mask of things done (see AchievementEvent::Mark)
 };
 
-// Every achievement, game by game (SMB1, Lost Levels, SMB2, SMB3), then the collection's.
+// Every achievement, game by game (SMB1, Lost Levels, SMB2, SMB3, SMW), then the collection's.
 const std::vector<AchievementDef>& achievementDefs();
 const AchievementDef* findAchievement(const std::string& id);
 // The "finished the game" achievement of each game (the collection's All-Star needs all four).
@@ -76,4 +76,5 @@ private:
   void smb1(const uint8_t* w, bool ll);
   void smb2(const uint8_t* w);
   void smb3(const uint8_t* w);
+  void smw(const uint8_t* w);
 };

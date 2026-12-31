@@ -16,8 +16,8 @@
 #include "core/fileio.h"
 #include "core/png.h"
 
-const wchar_t* kAppTitle = L"Super Mario All-Stars";
-const char* kAppVersion = "1.1.1";
+const wchar_t* kAppTitle = kSmwOnly ? L"Super Mario World" : L"Super Mario All-Stars";
+const char* kAppVersion = kSmwOnly ? "1.0" : "1.2";  // (Super Mario World on its own: its own numbering)
 namespace {
 const char* kExpectedTitle = "SUPER MARIO ALL_STARS";
 constexpr uint32_t kKnownCrc = 0x925637c7;  // Super Mario All-Stars (USA)
@@ -68,6 +68,135 @@ bool isSmasRom(const std::vector<uint8_t>& d, bool* exact) {
   return true;
 }
 
+// Super Mario World (USA): its header's title; `exact`, the dump B19ED489.
+bool isSmwRomFile(const std::vector<uint8_t>& d, bool* exact) {
+  size_t off = (d.size() & 0x3ff) == 0x200 ? 0x200 : 0;
+  if (d.size() < off + 0x8000) return false;
+  std::vector<uint8_t> head(d.begin() + off, d.begin() + off + 0x8000);
+  if (!SmasGame::isSmwRom(head)) return false;
+  if (exact) *exact = (d.size() - off == 0x80000) && crc32(d.data() + off, d.size() - off) == 0xb19ed489u;
+  return true;
+}
+
+// Super Mario World's ROM: where it was last, or looked for as All-Stars' is.
+bool App::loadSmwRom() {
+  if (cfg.smwEnabled == 0 && !kSmwOnly) return false;  // (switched off: not looked for, no card)
+  std::wstring path;
+  std::string rp;
+  if (readText(pathJoin(exeDir, L"smwpath.txt"), rp)) {
+    while (!rp.empty() && (rp.back() == '\n' || rp.back() == '\r')) rp.pop_back();
+    std::wstring w = widenUtf8(rp);
+    std::vector<uint8_t> data;
+    if (readAll(w, data) && isSmwRomFile(data, nullptr)) path = w;
+  }
+  if (path.empty() && !findRom(&path, isSmwRomFile)) return false;
+  std::vector<uint8_t> data;
+  bool exact = false;
+  if (!readAll(path, data) || !isSmwRomFile(data, &exact)) return false;
+  const std::string remembered = narrow(path) + "\n";
+  writeAll(pathJoin(exeDir, L"smwpath.txt"), remembered.data(), remembered.size());
+  smwRomData = std::move(data);
+  smwRomPath = path;
+  smwExact = exact;
+  // (its battery save, for the preview: the file as it is)
+  std::vector<uint8_t> sram;
+  readAll(pathJoin(saveDir, L"smw.srm"), sram);
+  if (!test.on && test.runSeconds <= 0)
+    launcher.setSmwRom(&smwRomData, narrow(smwRomPath.substr(smwRomPath.find_last_of(L"\\/") + 1)), smwExact,
+                       sram.data(), sram.size());
+  logf("Super Mario World ROM: %s%s", narrow(path).c_str(), exact ? "" : " (not the USA dump)");
+  syncSmwMusic();
+  if (cfg.lastGame == Launcher::kSmw && inLauncher) launcher.selectGame(GameId::SMW);  // (its card, chosen last time)
+  return true;
+}
+
+// Options > Launcher > Super Mario World. On: looked for now (its card if
+// found, or a note of what's needed). Off: its card, achievements and options
+// left out (a game of it being played carries on until it's left).
+void App::setSmwEnabled(bool on) {
+  cfg.smwEnabled = on ? 1 : 0;
+  if (!test.on && test.runSeconds <= 0) cfg.save(configPath);
+  if (on) {
+    smwPoll = 10.0;
+    if (!smwRomData.empty() || loadSmwRom()) {
+      std::vector<uint8_t> sram;
+      readAll(pathJoin(saveDir, L"smw.srm"), sram);
+      if (!test.on && test.runSeconds <= 0 && !smwActive)
+        launcher.setSmwRom(&smwRomData, narrow(smwRomPath.substr(smwRomPath.find_last_of(L"\\/") + 1)), smwExact,
+                           sram.data(), sram.size());
+      menu.notify("Super Mario World added to the launcher");
+    } else {
+#if defined(_WIN32) || defined(__ANDROID__)
+      menu.notify("Super Mario World ROM not found - put Super Mario World (USA).sfc in the game folder", 5.0f);
+#else
+      menu.notify("Choose your Super Mario World (USA).sfc (or drop it on this window)", 5.0f);
+      pickRom();
+#endif
+    }
+  } else {
+    launcher.setSmwRom(nullptr, "", true, nullptr, 0);
+    if (!smwActive) {
+      smwRomData.clear();
+      smwRomData.shrink_to_fit();
+      syncSmwMusic();
+    }
+  }
+  menu.refresh();
+}
+
+// Super Mario World chosen (or reset): a fresh console with its ROM, as at
+// power-on, in place of the All-Stars one (kept, as it was, for the launcher).
+bool App::startSmw() {
+  if (smwRomData.empty()) loadSmwRom();  // (not looked for yet: asked for at the start)
+  if (smwRomData.empty()) {
+    menu.notify("Super Mario World ROM not found");
+    return false;
+  }
+  saveSram();  // (whichever console is in: its progress kept)
+  if (smwActive) {
+    game.reset();
+    snes.reset();
+  } else {
+    parkedGame = std::move(game);
+    parkedSnes = std::move(snes);
+  }
+  smwActive = true;
+  snes = std::make_unique<Snes>();
+  std::vector<uint8_t> rom = smwRomData;
+  smwLuigiOn = applySmwLuigi(rom);
+  applySmwMsu(rom);
+  if (smwLuigiOn || snes->msu) logf("SMW ROM as patched: %zu bytes, CRC %08x", rom.size(), crc32(rom.data(), rom.size()));
+  if (!snes->loadRom(rom)) {
+    snes.reset();
+    stopSmw();
+    menu.notify("Super Mario World ROM could not be started");
+    return false;
+  }
+  game = std::make_unique<SmasGame>(*snes);
+  game->install();
+  snes->reset(true);
+  loadSram();
+  return true;
+}
+
+// Back to the All-Stars console (Return to Launcher, another game chosen).
+void App::stopSmw() {
+  if (!smwActive) return;
+  if (snes) saveSram();
+  game.reset();  // (before the Snes it points at)
+  snes.reset();
+  snes = std::move(parkedSnes);
+  game = std::move(parkedGame);
+  smwActive = false;
+  rewind.clear();
+  // (the launcher's preview: the progress just saved)
+  std::vector<uint8_t> sram;
+  readAll(pathJoin(saveDir, L"smw.srm"), sram);
+  if (!test.on && test.runSeconds <= 0 && !smwRomData.empty() && (kSmwOnly || cfg.smwEnabled > 0))
+    launcher.setSmwRom(&smwRomData, narrow(smwRomPath.substr(smwRomPath.find_last_of(L"\\/") + 1)), smwExact,
+                       sram.data(), sram.size());
+}
+
 bool App::loadRom() {
   std::wstring path;
   // remembered location
@@ -105,6 +234,7 @@ bool App::loadRom() {
   game->install();
   snes->reset(true);
   loadSram();
+  sortOldStates();
   return true;
 }
 
@@ -142,6 +272,134 @@ void App::applyMsu(std::vector<uint8_t>& rom) {
   }
   msuStatus = "Not used: " + err + ".";
   logf("MSU-1 pack %s not used: %s", narrow(cfg.msuPack).c_str(), err.c_str());
+}
+
+// Super Mario World's player sprites patch ("Separated Player Sprites" by
+// Bensalot, DiscoTheBat and Smallhacker, Luigi's sprites from All-Stars + World
+// ripped by Andyana Jonseph and Devazure, SMW Central): a .bps in the patches
+// folder, applied to the USA ROM as the console starts (the file on disk is
+// never changed). Only its known builds, by the ROM they make: they're Lunar
+// Magic saves, and the widescreen and co-op code was checked against these.
+namespace {
+const uint32_t kSmwLuigiBuilds[] = {0xaf2df0f7u,   // "+ Fixed Yoshi arms" (preferred)
+                                    0x8773447cu};  // without
+}  // namespace
+
+bool App::applySmwLuigi(std::vector<uint8_t>& rom) {
+  if (patchDir.empty()) patchDir = pathJoin(exeDir, L"patches");
+  makeDir(patchDir);
+  smwLuigiStatus.clear();
+  if (!cfg.smwLuigi) return false;
+  std::vector<std::wstring> names;
+  listFiles(patchDir, names);
+  std::sort(names.begin(), names.end());
+  std::wstring best;
+  std::vector<uint8_t> patch;
+  size_t bestRank = sizeof kSmwLuigiBuilds / sizeof kSmwLuigiBuilds[0];
+  for (const std::wstring& n : names) {
+    if (n.size() < 4 || (n.compare(n.size() - 4, 4, L".bps") != 0 && n.compare(n.size() - 4, 4, L".BPS") != 0)) continue;
+    std::vector<uint8_t> p;
+    if (!readAll(pathJoin(patchDir, n), p) || p.size() < 16) continue;
+    const uint8_t* t = &p[p.size() - 8];  // (the BPS footer: source, target, patch CRCs)
+    const uint32_t target = t[0] | t[1] << 8 | t[2] << 16 | (uint32_t)t[3] << 24;
+    for (size_t k = 0; k < bestRank; k++)
+      if (target == kSmwLuigiBuilds[k]) {
+        best = n;
+        bestRank = k;
+        patch.swap(p);
+        break;
+      }
+  }
+  if (best.empty()) {
+    smwLuigiStatus = "Not used: the player sprites patch (Super Mario World Separated Player Sprites + Fixed Yoshi "
+                     "arms.bps) isn't in the patches folder.";
+    return false;
+  }
+  std::vector<uint8_t> patched = rom;
+  if ((patched.size() & 0x3ff) == 0x200) patched.erase(patched.begin(), patched.begin() + 0x200);
+  std::string err;
+  if (!applyRomPatch(patch, patched, &err)) {
+    smwLuigiStatus = "Not used: " + err + ".";
+    logf("SMW player sprites patch %s not used: %s", narrow(best).c_str(), err.c_str());
+    return false;
+  }
+  rom.swap(patched);
+  smwLuigiStatus = "On: patched with " + narrow(best) + ".";
+  logf("SMW player sprites patch: %s", narrow(best).c_str());
+  return true;
+}
+
+// Super Mario World's music pack (cfg.smwMsuPack), as applyMsu for its
+// console: the pack's patch is for the plain ROM, so with the player sprites
+// patch on its changes are laid over that ROM (overlayRomPatch: the two want
+// the same bank). If they can't share it, the music is kept and Luigi goes
+// back to a green Mario.
+void App::applySmwMsu(std::vector<uint8_t>& rom) {
+  if (msuDir.empty()) msuDir = pathJoin(exeDir, L"msu");
+  makeDir(msuDir);
+  smwMsuLoaded = cfg.smwMsuPack;
+  smwMsuStatus.clear();
+  if (cfg.smwMsuPack.empty()) return;
+  MsuPack pk;
+  std::string err;
+  std::vector<uint8_t> patch;
+  if (findMsuPack(msuDir, cfg.smwMsuPack, pk, &err)) {
+    if (!readFile(pk.patch, patch, 16u << 20)) {
+      err = "its patch can't be read";
+    } else {
+      std::vector<uint8_t> plain = smwRomData;
+      if ((plain.size() & 0x3ff) == 0x200) plain.erase(plain.begin(), plain.begin() + 0x200);
+      std::vector<uint8_t> patched = plain;
+      if (applyRomPatch(patch, patched, &err)) {
+        std::string note;
+        if (smwLuigiOn) {
+          std::vector<uint8_t> both = rom;
+          std::string why;
+          if (overlayRomPatch(plain, patched, both, &why)) {
+            patched.swap(both);
+          } else {
+            smwLuigiOn = false;
+            smwLuigiStatus = "Not used with this music pack: " + why + ".";
+            note = " All-Stars Luigi is off with it: " + why + ".";
+            logf("SMW player sprites patch not used with the music pack: %s", why.c_str());
+          }
+        }
+        rom.swap(patched);
+        snes->msu = std::make_unique<Msu1>();
+        snes->msu->open(pk.base);
+        snes->msu->setGain(cfg.msuVolume / 100.0f * cfg.musicVolume / 100.0f);
+        smwMsuStatus = "Playing " + narrow(cfg.smwMsuPack) + ": " + std::to_string(pk.tracks) +
+                       " tracks, patched with " + narrow(pathName(pk.patch)) + "." + note;
+        logf("SMW MSU-1 pack %s: %d tracks, patch %s%s", narrow(cfg.smwMsuPack).c_str(), pk.tracks,
+             narrow(pk.patch).c_str(), smwLuigiOn ? ", with the player sprites patch" : "");
+        return;
+      }
+    }
+  }
+  smwMsuStatus = "Not used: " + err + ".";
+  logf("SMW MSU-1 pack %s not used: %s", narrow(cfg.smwMsuPack).c_str(), err.c_str());
+}
+
+// The Music Player's Super Mario World collections: from its ROM, and the
+// chosen pack's tracks (no patch needed there: the tracks by their numbers).
+void App::syncSmwMusic() {
+  if (smwMusicRom == !smwRomData.empty() && smwMusicPack == L"=" + cfg.smwMsuPack) return;  // (as it is)
+  smwMusicRom = !smwRomData.empty();
+  smwMusicPack = L"=" + cfg.smwMsuPack;
+  music.setSmwRom(smwRomData.empty() ? nullptr : &smwRomData);
+  std::wstring base;
+  if (!smwRomData.empty() && !cfg.smwMsuPack.empty()) {
+    if (msuDir.empty()) msuDir = pathJoin(exeDir, L"msu");
+    MsuPack pk;
+    if (findMsuPack(msuDir, cfg.smwMsuPack, pk, nullptr)) base = pk.base;
+  }
+  std::vector<std::pair<std::string, int>> levels;
+  for (const auto& d : SmasGame::levelSelectList())
+    if (d.game == GameId::SMW)
+      for (size_t w = 0; w < d.levels.size(); w++)
+        for (size_t i = 0; i < d.levels[w].size() && i < d.codes[w].size(); i++)
+          levels.push_back({d.levels[w][i], d.codes[w][i]});
+  music.setSmwMsu(base, narrow(cfg.smwMsuPack), cfg.msuVolume / 100.0f, levels);
 }
 
 // Another pack chosen: the console is rebuilt with it (outside a game: the
@@ -187,6 +445,7 @@ void App::applyUpdateTag(const std::string& tag) {
 }
 
 void App::updateTick() {
+  if (kSmwOnly) return;  // (on its own: not released on GitHub yet; All-Stars' releases aren't its)
   if (!updateStarted) {
     updateStarted = true;
     checkForUpdate(false);
@@ -212,6 +471,7 @@ void App::updateTick() {
 void App::romReady() {
   music.init(snes.get(), game.get(), &audio);
   music.setMsu(msuBase, narrow(msuLoaded), cfg.msuVolume / 100.0f);  // (the Music Player plays the pack too)
+  syncSmwMusic();
   achNewRun(cfg.achievements);
   applyConfig();
   if (!test.on && test.runSeconds <= 0)
@@ -221,6 +481,20 @@ void App::romReady() {
 }
 
 void App::pollRom(double dt) {
+  // (Super Mario World's: at the start, then now and then while it's missing)
+  if ((kSmwOnly || cfg.smwEnabled != 0) && smwRomData.empty() && (smwPoll -= dt) <= 0) {
+    smwPoll = kSmwOnly ? 1.0 : 10.0;  // (on its own: looked for as All-Stars' is, every second)
+    const bool found = loadSmwRom();
+    if (cfg.smwEnabled < 0 && !kSmwOnly) {
+      // (the first start: on when its ROM is there, off otherwise - no card or
+      // menus for a game the player hasn't added; Options > Launcher turns it on)
+      cfg.smwEnabled = found ? 1 : 0;
+      if (!test.on && test.runSeconds <= 0) cfg.save(configPath);
+    } else if (found) {
+      menu.notify("Super Mario World ROM found");
+    }
+  }
+  if (kSmwOnly) return;  // (Super Mario World on its own: no All-Stars ROM)
   if (snes || (romPoll -= dt) > 0) return;
   romPoll = 1.0;
   if (!loadRom()) return;
@@ -234,19 +508,24 @@ void App::pollRom(double dt) {
 // SmasGame::requestTitle), as a new run for achievements.
 void App::launchGame(GameId g) {
   pendingSave = -1;  // (a save waiting for a co-op turn's end: not into another game)
-  if (!snes) {
+  if (g == GameId::SMW) {
+    if (!startSmw()) return;  // (its own console, powered on)
+  } else {
+    stopSmw();
+    if (!snes) {
 #ifdef _WIN32
-    menu.notify("ROM not found - see the game cards");
+      menu.notify("ROM not found - see the game cards");
 #else
-    pickRom();
+      pickRom();
 #endif
-    return;
+      return;
+    }
+    reloadForMsu();  // (a pack chosen in a game: in use from this start)
+    if (!snes) return;
   }
-  reloadForMsu();  // (a pack chosen in a game: in use from this start)
-  if (!snes) return;
   playing = g;
-  for (int i = 0; i < Launcher::kCards; i++)
-    if (Launcher::cardGame(i) == g) cfg.lastGame = i;
+  for (int i = 0; i < Launcher::kSlots; i++)
+    if (i != Launcher::kAllStars && Launcher::cardGame(i) == g) cfg.lastGame = i;
   launcher.selectGame(g);
   launcher.stopSound();
   inLauncher = false;
@@ -257,7 +536,7 @@ void App::launchGame(GameId g) {
     saveSram();
     game->cancelWarps();
     snes->reset(false);
-  } else {
+  } else if (g != GameId::SMW) {
     game->requestTitle(g, false);
   }
   rewind.clear();
@@ -279,7 +558,8 @@ void App::returnToLauncher() {
   pendingSave = -1;
   if (rewinding) endRewind();
   saveSram();
-  game->cancelWarps();
+  stopSmw();  // (Super Mario World's console: closed, its progress saved)
+  if (game) game->cancelWarps();
   rewind.clear();
   audio.flush();
   menu.closeAll();
@@ -310,7 +590,7 @@ void App::frameLauncher(double dt, int gameFrames) {
       case Launcher::kOptions: push(pageOptions()); break;
       case Launcher::kAchievements: push(pageAchievements()); break;
       case Launcher::kMusic:
-        if (snes) push(pageMusicPlayer());
+        if (snes || (kSmwOnly && !smwRomData.empty())) push(pageMusicPlayer());
         else menu.notify("ROM not found - see the game cards");
         break;
       case Launcher::kCredits: push(pageCredits()); break;
@@ -336,7 +616,7 @@ void App::frameLauncher(double dt, int gameFrames) {
     }
   }
   if (menuOpen && !menu.open()) cfg.save(configPath);
-  if (snes) music.update(dt, menu.open());
+  if (snes || kSmwOnly) music.update(dt, menu.open());  // (on its own: Super Mario World's songs)
   // (the chosen card's sound, not under a menu page: the music player's there)
   launcher.runPreviews(gameFrames, !menu.open() && !(cfg.muteUnfocused && !focused), audio, pacing.hz);
 }
@@ -356,17 +636,19 @@ std::string App::blackFramesNote() const {
   return buf;
 }
 
+// (each cartridge its own battery save: smas.srm, 8 KB; smw.srm, 2 KB)
 void App::loadSram() {
   std::vector<uint8_t> d;
-  if (readAll(pathJoin(saveDir, L"smas.srm"), d) && d.size() >= sizeof(snes->sram)) {
-    memcpy(snes->sram, d.data(), sizeof(snes->sram));
+  const size_t n = snes->sramSize();
+  if (readAll(pathJoin(saveDir, smwActive ? L"smw.srm" : L"smas.srm"), d) && d.size() >= n) {
+    memcpy(snes->sram, d.data(), n);
   }
   snes->sramDirty = false;
 }
 
 void App::saveSram() {
   if (!snes) return;
-  if (writeAll(pathJoin(saveDir, L"smas.srm"), snes->sram, sizeof(snes->sram))) {
+  if (writeAll(pathJoin(saveDir, smwActive ? L"smw.srm" : L"smas.srm"), snes->sram, snes->sramSize())) {
     snes->sramDirty = false;
     sramFailed = false;
   } else if (!sramFailed) {  // (still dirty: tried again later)
@@ -376,7 +658,49 @@ void App::saveSram() {
   }
 }
 
-std::wstring App::statePath(int slot) const { return pathJoin(saveDir, L"state" + std::to_wstring(slot) + L".sst"); }
+// Save states: nine slots for each game (the one running now; the All-Stars
+// menu its own), "smb3_state1.sst". They were nine for the collection,
+// "state1.sst": a state saved in SMB3 took the slot SMB1's was in, and loading
+// it there went into SMB3 (a report).
+namespace {
+const wchar_t* stateKey(GameId g) {
+  switch (g) {
+    case GameId::SMB1: return L"smb1";
+    case GameId::SMBLL: return L"lostlevels";
+    case GameId::SMB2: return L"smb2";
+    case GameId::SMB3: return L"smb3";
+    case GameId::SMW: return L"smw";  // (its own console: "smw_state1.sst", as before)
+    default: return L"menu";
+  }
+}
+}  // namespace
+
+std::wstring App::statePath(int slot) const {
+  return pathJoin(saveDir, std::wstring(stateKey(game ? game->current() : GameId::Menu)) + L"_state" +
+                               std::to_wstring(slot) + L".sst");
+}
+
+// The collection's old slots each given to the game they were saved in (its
+// NMI handler's number at $7FFF00, as SmasGame::detectGame reads it), in the
+// same slot, if that one's free.
+void App::sortOldStates() {
+  for (int slot = 1; slot <= 9; slot++) {
+    const std::wstring old = pathJoin(saveDir, L"state" + std::to_wstring(slot) + L".sst");
+    std::vector<uint8_t> d;
+    if (!fileExists(old) || !readAll(old, d)) continue;
+    GameId g = GameId::Menu;
+    switch (Snes::stateWram(d, 0x1ff00)) {
+      case 0x02: g = GameId::SMB1; break;
+      case 0x04: g = GameId::SMBLL; break;
+      case 0x06: g = GameId::SMB2; break;
+      case 0x08: g = GameId::SMB3; break;
+      default: break;
+    }
+    const std::wstring to =
+        pathJoin(saveDir, std::wstring(stateKey(g)) + L"_state" + std::to_wstring(slot) + L".sst");
+    if (moveFile(old, to)) logf("save state %d moved to %s", slot, narrowUtf8(pathName(to)).c_str());
+  }
+}
 
 // A rewind snapshot back in the machine. Battery saves are kept as they are
 // now: rewinding never takes back progress the game has saved.
@@ -453,6 +777,14 @@ void App::loadState(int slot) {
       menu.notify("This state was saved while achievements weren't counting: they count again after "
                   "Reset Game", 5.0f);
     audio.flush();
+  } else if (game->refusedVariant() >= 0) {
+    // (Super Mario World: another ROM's - the player sprites patch, a music pack's)
+    const int was = game->refusedVariant(), now = (smwLuigiOn ? 1 : 0) | (snes->msu ? 2 : 0);
+    std::string how;
+    if ((was ^ now) & 1) how = std::string("All-Stars Luigi ") + ((was & 1) ? "on" : "off");
+    if ((was ^ now) & 2) how += std::string(how.empty() ? "" : " and ") + ((was & 2) ? "a music pack" : "no music pack");
+    menu.notify("State " + std::to_string(slot) + " was saved with " + how + ": set it that way, then Reset Game",
+                5.0f);
   } else {
     menu.notify("State " + std::to_string(slot) + " is not compatible");
   }
@@ -485,8 +817,11 @@ void App::applyConfig() {
   launcher.setConfirmRight(cfg.confirmRight);
   if (snes) snes->ppu.noSpriteLimit = cfg.noSpriteLimit;
   if (snes) {
-    snes->apu.dsp.musicGain = cfg.musicVolume * 256 / 100;
-    snes->apu.dsp.sfxGain = cfg.sfxVolume * 256 / 100;
+    // (Super Mario World: its sound driver's music / effects split isn't known
+    // yet, so both as made; Volume still applies)
+    const bool split = !(game && game->smw());
+    snes->apu.dsp.musicGain = split ? cfg.musicVolume * 256 / 100 : 256;
+    snes->apu.dsp.sfxGain = split ? cfg.sfxVolume * 256 / 100 : 256;
   }
   launcher.setGains(cfg.musicVolume * 256 / 100, cfg.sfxVolume * 256 / 100);
   // (a music pack's songs are music too: its own volume, times the music's)
@@ -495,9 +830,17 @@ void App::applyConfig() {
   if (game) {
     game->hudAnchor = cfg.hudAnchor;
     game->dimWrap = cfg.dimWrap;
+    game->smwAuto43 = cfg.smwAutoscroll43;
+    game->smwBump = cfg.coopCollide;  // (the co-op options: the same for every game)
+    game->smwBubble = cfg.coopBubbles;
+    game->smwDouble = cfg.coopDouble;
     game->enemyRange = cfg.widescreenEnemies != 0;
     game->setNesBrickBounce(cfg.nesBrickBounce);
     game->coop = cfg.coop;
+    game->coopBubbles = cfg.coopBubbles;
+    game->coopCollide = cfg.coopCollide;
+    game->coopDouble = cfg.coopDouble;
+    game->smb2Switch = cfg.smb2Switch && !achLocked();
     game->setCheats(achLocked() ? 0 : cfg.cheats);  // (achievements on: no cheats)
     game->playerPalette = cfg.playerPalette;
     game->luigiPalette = cfg.luigiPalette;
@@ -749,8 +1092,15 @@ void App::updateInput(double dt) {
   padState[0] |= touch.takeSnesButtons();
 #endif
   if (!snes) return;
-  snes->input[0] = menu.open() || inLauncher ? 0 : padState[0];
-  snes->input[1] = menu.open() || inLauncher ? 0 : padState[1];
+  // (Buttons still held from the menu or the launcher reach the game only
+  // once let go and pressed again: the A or Enter that chose Save State or
+  // Load State jumped, or paused the game, as the menu closed; in SMB3 it
+  // picked a card. Issue #30.)
+  const bool away = menu.open() || inLauncher;
+  for (int p = 0; p < 2; p++) {
+    menuHeld[p] = away ? padState[p] : (uint16_t)(menuHeld[p] & padState[p]);
+    snes->input[p] = away ? 0 : (uint16_t)(padState[p] & ~menuHeld[p]);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -843,15 +1193,18 @@ std::shared_ptr<MenuPage> App::pageMain() {
     }, "Restore the snapshot in the selected slot."));
 
     pg.items.push_back(MenuItem::header("Game"));
+    const bool smw = game->smw();  // (Super Mario World: no sound test of its own yet)
     // with achievements on, the level select and cheats are greyed out (Options turns achievements off)
     auto locked = [this]() { return std::string(achLocked() ? "Off (achievements on)" : ""); };
     MenuItem ls = MenuItem::submenu("Level Select", [this]() { menu.push(pageLevelSelect()); },
-                                    "Jump straight to any world and level of the four games.");
+                                    smw ? "Jump straight to any level of Super Mario World."
+                                        : "Jump straight to any world and level of the four games.");
     ls.enabled = [this]() { return !achLocked(); };
     ls.valueText = locked;
     pg.items.push_back(ls);
     MenuItem ch = MenuItem::submenu("Cheats", [this]() { menu.push(pageCheats()); },
-                                    "Toggle cheats for each game. They apply immediately.");
+                                    smw ? "Toggle cheats for Super Mario World. They apply immediately."
+                                        : "Toggle cheats for each game. They apply immediately.");
     ch.enabled = [this]() { return !achLocked(); };
     ch.valueText = locked;
     pg.items.push_back(ch);
@@ -863,10 +1216,12 @@ std::shared_ptr<MenuPage> App::pageMain() {
       return std::to_string(got) + " / " + std::to_string((int)achievementDefs().size());
     };
     pg.items.push_back(ac);
-    pg.items.push_back(MenuItem::submenu("Sound Select", [this]() { menu.push(pageSoundSelect()); },
-                                         "Classic sound test: play any music number and sound effect."));
-    pg.items.push_back(MenuItem::submenu("Music Player", [this]() { menu.push(pageMusicPlayer()); },
-                                         "Browse and listen to the soundtrack of all four games."));
+    if (!smw) {
+      pg.items.push_back(MenuItem::submenu("Sound Select", [this]() { menu.push(pageSoundSelect()); },
+                                           "Classic sound test: play any music number and sound effect."));
+      pg.items.push_back(MenuItem::submenu("Music Player", [this]() { menu.push(pageMusicPlayer()); },
+                                           "Browse and listen to the soundtrack of all four games."));
+    }
     pg.items.push_back(MenuItem::submenu("Options", [this]() { menu.push(pageOptions()); },
                                          "Display, graphics, colour, audio, controls, speed and achievements."));
     pg.items.push_back(MenuItem::submenu("Credits", [this]() { menu.push(pageCredits()); },
@@ -930,7 +1285,7 @@ std::shared_ptr<MenuPage> App::pageOptions() {
         "How these menus look: Storybook (bright and chunky), Retro (black, bricks and a pixel font), Themed Dark "
         "(dark, under the game's own heading) or Classic (the original dark panel)."));
     pg.items.push_back(MenuItem::header("Launcher"));
-    pg.items.push_back(MenuItem::choice(
+    if (!kSmwOnly) pg.items.push_back(MenuItem::choice(
         "Launcher Shows", {"Super Mario All-Stars", "The Four Games"}, [this]() { return cfg.launcherAllStars ? 0 : 1; },
         [this](int v) {
           cfg.launcherAllStars = v == 0;
@@ -938,12 +1293,20 @@ std::shared_ptr<MenuPage> App::pageOptions() {
         },
         "Super Mario All-Stars: one card, the cartridge's own title and game select. The Four Games: a card "
         "for each, straight to its save files."));
+    if (!kSmwOnly) pg.items.push_back(MenuItem::toggle(
+        "Super Mario World", [this]() { return cfg.smwEnabled > 0 ? 1 : 0; },
+        [this](int v) { setSmwEnabled(v != 0); },
+        "Super Mario World beside the All-Stars games: its card in the launcher, its achievements and its options. "
+        "It needs its own ROM, Super Mario World (USA).sfc (CRC32 B19ED489, 512 KB), in the game folder or a "
+        "\"roms\" folder. Off: it's left out everywhere and isn't looked for."));
     // The player's own covers and background (none come with the game).
 #ifdef __ANDROID__
     const std::string where = "Choose each picture below (PNG or JPG).";
 #else
-    const std::string where = "Put PNG or JPG pictures in the covers folder (Open Covers Folder below): smb1, "
-                              "lostlevels, smb2, smb3 and allstars (the single card), and background.";
+    const std::string where = kSmwOnly ? "Put PNG or JPG pictures in the covers folder (Open Covers Folder below): smw "
+                                         "(its card) and background."
+                                       : "Put PNG or JPG pictures in the covers folder (Open Covers Folder below): smb1, "
+                                         "lostlevels, smb2, smb3 and allstars (the single card), smw, and background.";
 #endif
     pg.items.push_back(MenuItem::toggle(
         "Game Covers", [this]() { return cfg.launcherCovers ? 1 : 0; },
@@ -985,6 +1348,7 @@ std::shared_ptr<MenuPage> App::pageOptions() {
     }, "Where your covers and background go. After adding pictures, switch Game Covers (or Custom Background) "
        "off and on again to read them."));
 #endif
+    if (!kSmwOnly) {  // (on its own: no update check, see updateTick)
     pg.items.push_back(MenuItem::header("Updates"));
     pg.items.push_back(MenuItem::toggle(
         "Check for Updates", [this]() { return cfg.checkUpdates ? 1 : 0; },
@@ -1009,8 +1373,9 @@ std::shared_ptr<MenuPage> App::pageOptions() {
         menu.refresh();
       }, std::string("Looks up the latest release on GitHub now. This is version ") + kAppVersion + "."));
     }
+    }
     pg.items.push_back(MenuItem::header("Gameplay"));
-    pg.items.push_back(MenuItem::toggle(
+    if (!kSmwOnly) pg.items.push_back(MenuItem::toggle(
         "NES Brick Bounce", [this]() { return cfg.nesBrickBounce ? 1 : 0; },
         [this](int v) {
           cfg.nesBrickBounce = v != 0;
@@ -1018,6 +1383,41 @@ std::shared_ptr<MenuPage> App::pageOptions() {
         },
         "Super Mario Bros. and The Lost Levels: breaking a brick from below sends Mario back down, as on the NES. "
         "Off: he keeps rising, as in the original All-Stars. (BMF54123's brick fix.)"));
+    if (!kSmwOnly) {
+      MenuItem sw = MenuItem::toggle(
+          "SMB2 Character Switch", [this]() { return cfg.smb2Switch && !achLocked() ? 1 : 0; },
+          [this](int v) {
+            cfg.smb2Switch = v != 0;
+            applyConfig();
+          },
+          "Super Mario Bros. 2: L and R change character in the middle of a level (Mario, Luigi, Toad, Princess), "
+          "keeping your hearts and what you carry. Whoever finishes the level is the one counted for it. Off: the "
+          "character picked before the level, as in the original.");
+      sw.enabled = [this]() { return !achLocked(); };
+      sw.valueText = [this]() { return std::string(achLocked() ? "Off (achievements on)" : ""); };
+      pg.items.push_back(sw);
+    }
+    if (smwShown()) pg.items.push_back(MenuItem::toggle(
+        "All-Stars Luigi", [this]() { return cfg.smwLuigi ? 1 : 0; },
+        [this](int v) {
+          cfg.smwLuigi = v != 0;
+          if (smwActive && smwLuigiOn != cfg.smwLuigi)
+            menu.notify("Super Mario World changes over when it next starts (Reset Game)", 4.0f);
+        },
+        "Super Mario World: Luigi with his own sprites from Super Mario All-Stars + Super Mario World, in place "
+        "of a green Mario, and Yoshi's arms fixed. Needs the Separated Player Sprites patch (SMW Central) in the "
+        "patches folder; it's applied as the game starts, the ROM file left as it is. Save states belong with the "
+        "setting they were made with." +
+            (smwLuigiStatus.empty() ? std::string() : " " + smwLuigiStatus)));
+    if (smwShown()) pg.items.push_back(MenuItem::toggle(
+        "4:3 Autoscroll", [this]() { return cfg.smwAutoscroll43 ? 1 : 0; },
+        [this](int v) {
+          cfg.smwAutoscroll43 = v != 0;
+          applyConfig();
+        },
+        "Super Mario World in widescreen: in levels that scroll by themselves, the player can't run ahead past "
+        "the 4:3 picture's right edge, as on the original screen, so timed hazards (Donut Plains 2's lava) meet "
+        "him where they were made to. The right side is dimmed there. Off: the whole width is his."));
     pg.items.push_back(MenuItem::header("Multiplayer"));
     pg.items.push_back(MenuItem::toggle(
         "Two-Player Co-op", [this]() { return cfg.coop ? 1 : 0; },
@@ -1025,9 +1425,48 @@ std::shared_ptr<MenuPage> App::pageOptions() {
           cfg.coop = v != 0;
           applyConfig();
         },
-        "Mario and Luigi play at once, Luigi on controller 2, in Super Mario Bros., The Lost Levels and Super "
-        "Mario Bros. 3 (the screen follows both; a player left idle a few seconds is brought along). "
-        "Each of those games' title screens also has CO-OP GAME, which sets this."));
+        kSmwOnly ? std::string("Mario and Luigi play at once, Luigi on controller 2 (the screen follows both; a player "
+                               "left idle a few seconds is brought along).")
+                 : std::string("Mario and Luigi play at once, Luigi on controller 2, in Super Mario Bros., The Lost "
+                               "Levels") +
+                       (smwShown() ? ", Super Mario Bros. 3 and Super Mario World" : " and Super Mario Bros. 3") +
+                       " (the screen follows both; a player left idle a few seconds is brought along). The All-Stars "
+                       "games' title screens also have CO-OP GAME, which sets this."));
+    pg.items.push_back(MenuItem::toggle(
+        "Bubbles", [this]() { return cfg.coopBubbles ? 1 : 0; },
+        [this](int v) {
+          cfg.coopBubbles = v != 0;
+          applyConfig();
+        },
+        "Co-op: a brother left behind floats after the other in a bubble instead of being brought along; one "
+        "who loses a life comes back in one. L or R puts yourself in a bubble; B or A pops it, or the other "
+        "brother touching it. Off: as before."));
+    pg.items.push_back(MenuItem::toggle(
+        "Brothers Collide", [this]() { return cfg.coopCollide ? 1 : 0; },
+        [this](int v) {
+          cfg.coopCollide = v != 0;
+          applyConfig();
+        },
+        kSmwOnly ? std::string("Co-op: landing on the other brother's head bounces you off it. Facing him, Y picks him "
+                               "up: throw him, or let go (Up: throw him up, Down: set him down); he jumps to wriggle "
+                               "free. Off: you pass through each other.")
+                 : std::string("Co-op: landing on the other brother's head bounces you off it. In Super Mario Bros. 3") +
+                       (smwShown() ? " and Super Mario World" : "") +
+                       ", Y picks him up: throw him, or let go; he jumps to wriggle free. Off: you pass through each "
+                       "other."));
+    pg.items.push_back(MenuItem::toggle(
+        "Double Items", [this]() { return cfg.coopDouble ? 1 : 0; },
+        [this](int v) {
+          cfg.coopDouble = v != 0;
+          applyConfig();
+        },
+        kSmwOnly ? std::string("Co-op: a block's mushroom, flower, feather, star, 1-up or Yoshi egg comes out a second "
+                               "time once the first is taken (an egg once it hatches), one for each brother. Two "
+                               "Yoshis at most. A midway gate makes both brothers big.")
+                 : std::string("Co-op: a block's power-up comes out twice, one for each brother: the second rises from "
+                               "the block once the first is taken (Super Mario Bros., The Lost Levels and Super Mario "
+                               "Bros. 3") +
+                       (smwShown() ? "; in Super Mario World also 1-ups and Yoshi eggs, two Yoshis at most)." : ").")));
     pg.items.push_back(MenuItem::header("Speed"));
     MenuItem ff = MenuItem::toggle("Fast Forward", [this]() { return cfg.fastForward && !achLocked() ? 1 : 0; },
                                    [this](int v) { cfg.fastForward = v != 0; },
@@ -1133,8 +1572,8 @@ void App::achCheckCollection() {
     if (const AchievementDef* d = findAchievement("smas_allstar")) menu.achievement(d->name, d->desc);
   }
   bool all = true;
-  for (const AchievementDef& d : achievementDefs())
-    if (std::string(d.id) != "smas_complete") all = all && achStore.unlocked(d.id);
+  for (const AchievementDef& d : achievementDefs())  // (the four games': Super Mario World is its own ROM)
+    if (std::string(d.id) != "smas_complete" && d.game != GameId::SMW) all = all && achStore.unlocked(d.id);
   if (all && achStore.unlock("smas_complete")) {
     if (const AchievementDef* d = findAchievement("smas_complete")) menu.achievement(d->name, d->desc);
   }
@@ -1191,10 +1630,15 @@ std::shared_ptr<MenuPage> App::pageAchievements() {
     }, "Writes achievements.csv (ID, title, description, points, trophy, hidden, progress, unlocked and when, "
        "icons) and an icons folder, earned and locked, for tools such as PlayniteAchievements' spreadsheet import."));
     // the running game's first
-    GameId order[4] = {GameId::SMB1, GameId::SMBLL, GameId::SMB2, GameId::SMB3};
+    GameId order[5] = {GameId::SMB1, GameId::SMBLL, GameId::SMB2, GameId::SMB3, GameId::SMW};
     GameId cur = inLauncher || !game ? Launcher::cardGame(launcher.card()) : game->current();
-    for (int i = 1; i < 4; i++)
+    for (int i = 1; i < 5; i++)
       if (order[i] == cur) std::swap(order[0], order[i]);
+    if (kSmwOnly) order[0] = GameId::SMW;  // (on its own: its achievements alone)
+    const int games = kSmwOnly ? 1 : smwShown() ? 5 : 4;  // (Super Mario World switched off: left out)
+    if (!smwShown())
+      for (int i = 0; i < 4; i++)
+        if (order[i] == GameId::SMW) std::swap(order[i], order[4]);
     int total = 0, got = 0;
     auto add = [&](const std::string& group, GameId g) {
       bool any = false;
@@ -1225,8 +1669,8 @@ std::shared_ptr<MenuPage> App::pageAchievements() {
         pg.items.push_back(it);
       }
     };
-    for (GameId g : order) add(SmasGame::gameName(g), g);
-    add("Across the collection", GameId::Boot);
+    for (int i = 0; i < games; i++) add(SmasGame::gameName(order[i]), order[i]);
+    if (!kSmwOnly) add("Across the collection", GameId::Boot);
     pg.subtitle = std::to_string(got) + " of " + std::to_string(total) + " unlocked";
   };
   return p;
@@ -1236,8 +1680,15 @@ std::shared_ptr<MenuPage> App::pageAchievements() {
 void App::achWelcome() {
   auto p = std::make_shared<MenuPage>();
   p->title = "Achievements";
-  p->subtitle = std::to_string((int)achievementDefs().size()) +
-                " to earn across Super Mario Bros., The Lost Levels, Super Mario Bros. 2 and 3";
+  int count = 0;
+  for (const AchievementDef& d : achievementDefs()) {
+    const bool smw = d.game == GameId::SMW;
+    count += (kSmwOnly ? smw : !smw || smwShown()) ? 1 : 0;
+  }
+  p->subtitle = std::to_string(count) + (kSmwOnly ? " to earn in Super Mario World" : smwShown() ? " to earn across Super Mario Bros., The Lost Levels, Super Mario "
+                                                      "Bros. 2 and 3, and Super Mario World"
+                                                    : " to earn across Super Mario Bros., The Lost Levels and Super "
+                                                      "Mario Bros. 2 and 3");
   p->wide = true;
   p->items.push_back(MenuItem::info("Rescue princesses, defeat the bosses, find secrets and pull off tricky moves."));
   p->items.push_back(MenuItem::header("To keep them fair, while achievements are on"));
@@ -1258,7 +1709,7 @@ void App::achWelcome() {
 std::shared_ptr<MenuPage> App::pageCredits() {
   auto p = std::make_shared<MenuPage>();
   p->title = "Credits";
-  p->subtitle = "Super Mario All-Stars PC Port";
+  p->subtitle = kSmwOnly ? "Super Mario World PC Port" : "Super Mario All-Stars PC Port";
   p->rebuild = [this](MenuPage& pg) {
     pg.items.clear();
     pg.items.push_back(MenuItem::separator("Find me over at"));
@@ -1284,7 +1735,7 @@ std::shared_ptr<MenuPage> App::pageCredits() {
       pg.items.push_back(it);
     }
     pg.items.push_back(MenuItem::separator());
-    pg.items.push_back(MenuItem::info("Super Mario All-Stars is © Nintendo."));
+    pg.items.push_back(MenuItem::info(kSmwOnly ? "Super Mario World is © Nintendo." : "Super Mario All-Stars is © Nintendo."));
     pg.items.push_back(MenuItem::info("This port contains no game data: it runs from your own ROM."));
   };
   return p;
@@ -1384,11 +1835,13 @@ std::shared_ptr<MenuPage> App::pageDisplay() {
     pg.items.push_back(MenuItem::choice("Side Borders", {"Black", "Blurred Game", "Dark Frame"},
                                         [this]() { return cfg.pillarbox; }, [this](int v) { cfg.pillarbox = v; },
                                         "What fills the screen where the game has nothing to show (menus, 4:3)."));
-#ifdef _WIN32
+#ifndef __ANDROID__
     pg.items.push_back(MenuItem::toggle("VSync", [this]() { return cfg.vsync ? 1 : 0; },
                                         [this](int v) { cfg.vsync = v; },
                                         "On: synchronise with the display. Off: show frames at the game's own "
                                         "60 fps (best with G-SYNC / FreeSync)."));
+#endif
+#ifdef _WIN32
     MenuItem bfi = MenuItem::toggle("Black Frame Insertion", [this]() { return cfg.blackFrames ? 1 : 0; },
                                     [this](int v) { cfg.blackFrames = v != 0; },
                                     "Sharper motion: a black frame between the game's frames, like a CRT. Needs a "
@@ -1550,7 +2003,14 @@ std::shared_ptr<MenuPage> App::pageAudio() {
     // MSU-1 music packs (app/msupack.h): Off, then the msu folder's packs
     pg.items.push_back(MenuItem::header("Custom Soundtrack (MSU-1)"));
     if (msuDir.empty()) msuDir = pathJoin(exeDir, L"msu");
-    auto packs = std::make_shared<std::vector<std::wstring>>(listMsuPacks(msuDir));
+    // (a pack's patch is for one ROM: All-Stars' packs and Super Mario World's
+    // are chosen apart, each in its game; both from the launcher)
+    const std::vector<std::wstring> all = listMsuPacks(msuDir);
+    const bool forSmw = smwActive || (inLauncher && !smwRomData.empty()), forSmas = !smwActive;
+    if (forSmas) {
+    auto packs = std::make_shared<std::vector<std::wstring>>();
+    for (const auto& n : all)
+      if (msuPackGame(msuDir, n) != 2) packs->push_back(n);
     if (!cfg.msuPack.empty() && std::find(packs->begin(), packs->end(), cfg.msuPack) == packs->end())
       packs->push_back(cfg.msuPack);  // (chosen, since gone: shown so it can be turned off)
     std::vector<std::string> names = {"Off"};
@@ -1564,7 +2024,7 @@ std::shared_ptr<MenuPage> App::pageAudio() {
                              "its tracks (.pcm), then come back here."
                            : "A pack is a folder in the msu folder: its MSU-1 patch (.bps or .ips) and tracks (.pcm).";
     pg.items.push_back(MenuItem::choice(
-        "Music Pack", names,
+        forSmw ? "All-Stars Music Pack" : "Music Pack", names,
         [this, packs]() {
           for (size_t i = 0; i < packs->size(); i++)
             if ((*packs)[i] == cfg.msuPack) return (int)i + 1;
@@ -1580,7 +2040,41 @@ std::shared_ptr<MenuPage> App::pageAudio() {
           menu.refresh();  // (its help says what became of it)
         },
         help));
-    if (!inLauncher && snes && cfg.msuPack != msuLoaded) {
+    }
+    if (forSmw) {
+      // (Super Mario World's: its console starts anew with each start of the game)
+      auto packs = std::make_shared<std::vector<std::wstring>>();
+      for (const auto& n : all)
+        if (msuPackGame(msuDir, n) != 1) packs->push_back(n);
+      if (!cfg.smwMsuPack.empty() && std::find(packs->begin(), packs->end(), cfg.smwMsuPack) == packs->end())
+        packs->push_back(cfg.smwMsuPack);
+      std::vector<std::string> names = {"Off"};
+      for (const auto& n : *packs) names.push_back(narrow(n));
+      std::string help;
+      if (smwActive && cfg.smwMsuPack == smwMsuLoaded) help = smwMsuStatus.empty() ? "" : smwMsuStatus + " ";
+      else if (smwActive) help = "Choose Restart With This Pack below to hear it now. ";
+      else if (!cfg.smwMsuPack.empty()) help = "Starts with Super Mario World. ";
+      help += packs->empty() ? "Put a Super Mario World pack in its own folder in the msu folder: its MSU-1 patch "
+                               "(.bps or .ips) and its tracks (.pcm), then come back here."
+                             : "A pack is a folder in the msu folder: its MSU-1 patch (.bps or .ips, for the "
+                               "Super Mario World ROM) and tracks (.pcm). Save states belong with the pack they "
+                               "were made with.";
+      pg.items.push_back(MenuItem::choice(
+          forSmas ? "Super Mario World Music Pack" : "Music Pack", names,
+          [this, packs]() {
+            for (size_t i = 0; i < packs->size(); i++)
+              if ((*packs)[i] == cfg.smwMsuPack) return (int)i + 1;
+            return 0;
+          },
+          [this, packs](int v) {
+            cfg.smwMsuPack = v <= 0 ? std::wstring() : (*packs)[(size_t)std::min<int>(v, (int)packs->size()) - 1];
+            syncSmwMusic();  // (the Music Player's)
+            if (!test.on && test.runSeconds <= 0) cfg.save(configPath);
+            menu.refresh();
+          },
+          help));
+    }
+    if (!inLauncher && snes && (smwActive ? cfg.smwMsuPack != smwMsuLoaded : cfg.msuPack != msuLoaded)) {
       // (in a game: the console is rebuilt with the pack, so the game starts again)
       pg.items.push_back(MenuItem::action("Restart With This Pack", [this]() {
         menu.confirm("Restart the game with this music?", [this]() { launchGame(playing); },
@@ -1694,6 +2188,7 @@ std::shared_ptr<MenuPage> App::pageCheats() {
     }
     GameId last = GameId::Boot;
     for (const CheatDef& c : list) {
+      if ((c.game == GameId::SMW) != game->smw()) continue;  // (the console's own games: SMW is its own ROM)
       if (c.game != last) {
         pg.items.push_back(MenuItem::separator(SmasGame::gameName(c.game)));
         last = c.game;
@@ -1709,7 +2204,8 @@ std::shared_ptr<MenuPage> App::pageCheats() {
     }
     pg.items.push_back(MenuItem::separator());
     pg.items.push_back(MenuItem::action("Disable All Cheats", [this]() {
-      cfg.cheats = 0;
+      for (const CheatDef& c : SmasGame::cheatList())
+        if ((c.game == GameId::SMW) == game->smw()) cfg.cheats &= ~(1ull << c.id);
       applyConfig();
       menu.refresh();
     }));
@@ -1734,11 +2230,16 @@ std::shared_ptr<MenuPage> App::pageLevelSelect() {
       if (kCharCode[i] == (snes->wram[0x008f] & 3)) *selChar = i;
   {
     // Start on the game being played, if any.
+    // (the console's own games only: Super Mario World is its own ROM)
     const auto& defs = SmasGame::levelSelectList();
     GameId cur = game->current();
     if (cur != GameId::SMB1 && cur != GameId::SMBLL && cur != GameId::SMB2 && cur != GameId::SMB3) cur = playing;
-    for (size_t i = 0; i < defs.size(); i++)
-      if (defs[i].game == cur) *selGame = (int)i;
+    int k = 0;
+    for (size_t i = 0; i < defs.size(); i++) {
+      if ((defs[i].game == GameId::SMW) != game->smw()) continue;
+      if (defs[i].game == cur) *selGame = k;
+      k++;
+    }
   }
   p->rebuild = [this, selGame, selChar, selCoop](MenuPage& pg) {
     pg.items.clear();
@@ -1748,34 +2249,45 @@ std::shared_ptr<MenuPage> App::pageLevelSelect() {
       return;
     }
     std::vector<std::string> games;
-    for (auto& d : defs) games.push_back(SmasGame::gameName(d.game));
-    *selGame = std::clamp(*selGame, 0, (int)defs.size() - 1);
-    const LevelSelectDef& d = defs[*selGame];
+    std::vector<int> shown;
+    for (size_t i = 0; i < defs.size(); i++)
+      if ((defs[i].game == GameId::SMW) == game->smw()) {
+        games.push_back(SmasGame::gameName(defs[i].game));
+        shown.push_back((int)i);
+      }
+    if (shown.empty()) {
+      pg.items.push_back(MenuItem::info("Level select is not available."));
+      return;
+    }
+    *selGame = std::clamp(*selGame, 0, (int)shown.size() - 1);
+    const LevelSelectDef& d = defs[shown[*selGame]];
     pg.subtitle = SmasGame::gameName(d.game);
-    pg.items.push_back(MenuItem::choice("Game", games, [selGame]() { return *selGame; },
-                                        [this, selGame](int v) {
-                                          *selGame = v;
-                                          menu.refresh();
-                                        },
-                                        "Which game's levels are listed."));
+    if (shown.size() > 1)
+      pg.items.push_back(MenuItem::choice("Game", games, [selGame]() { return *selGame; },
+                                          [this, selGame](int v) {
+                                            *selGame = v;
+                                            menu.refresh();
+                                          },
+                                          "Which game's levels are listed."));
     if (d.game == GameId::SMB2)
       pg.items.push_back(MenuItem::choice("Character", {kChars[0], kChars[1], kChars[2], kChars[3]},
                                           [selChar]() { return *selChar; }, [selChar](int v) { *selChar = v; },
                                           "Who plays the level (chosen for you on the character select)."));
-    const bool coopGame = d.game == GameId::SMB1 || d.game == GameId::SMBLL || d.game == GameId::SMB3;
+    const bool coopGame = d.game == GameId::SMB1 || d.game == GameId::SMBLL || d.game == GameId::SMB3 || d.game == GameId::SMW;
     if (coopGame)
       pg.items.push_back(MenuItem::choice("Players", {"1 Player", "Co-op"}, [selCoop]() { return *selCoop; },
                                           [selCoop](int v) { *selCoop = v; },
                                           "One player, or Mario and Luigi at once (Luigi on controller 2), as the "
                                           "title screen's CO-OP GAME."));
-    const int gi = *selGame;
+    const int gi = shown[*selGame];
     const bool smb2 = d.game == GameId::SMB2;
     for (int w = 0; w < (int)d.worlds.size(); w++) {
       pg.items.push_back(MenuItem::header(d.worlds[w]));
       for (int l = 0; l < (int)d.levels[w].size(); l++) {
         const std::string name = d.levels[w][l];
         const std::string where = std::string(SmasGame::gameName(d.game)) + ", " + d.worlds[w];
-        pg.items.push_back(MenuItem::action(name, [this, gi, w, l, name, where, smb2, selChar, selCoop, coopGame]() {
+        const bool smwLv = d.game == GameId::SMW;
+        pg.items.push_back(MenuItem::action(name, [this, gi, w, l, name, where, smb2, smwLv, selChar, selCoop, coopGame]() {
           const int ch = smb2 ? kCharCode[*selChar] : -1;
           const int co = coopGame ? *selCoop : -1;
           menu.confirm("Start " + name + (smb2 ? std::string(" as ") + kChars[*selChar] : std::string()) +
@@ -1797,7 +2309,9 @@ std::shared_ptr<MenuPage> App::pageLevelSelect() {
             } else {
               menu.notify(err);
             }
-          }, where + ". Progress in the current game is not saved.");
+          }, where + (smwLv ? ". Played from your file's world map (from the title: the highlighted file), as if "
+                                "from its own tile: beating it counts. Anything unsaved in a level is lost."
+                              : ". Progress in the current game is not saved."));
         }, where + "."));
       }
     }
@@ -1806,7 +2320,13 @@ std::shared_ptr<MenuPage> App::pageLevelSelect() {
 }
 
 std::shared_ptr<MenuPage> App::pageSoundSelect() { return music.soundSelectPage(this->menu); }
-std::shared_ptr<MenuPage> App::pageMusicPlayer() { return music.playerPage(this->menu); }
+std::shared_ptr<MenuPage> App::pageMusicPlayer() {
+  // (in Super Mario World: its songs first)
+  if (smwRomData.empty()) loadSmwRom();  // (not looked for yet)
+  syncSmwMusic();
+  if ((kSmwOnly || (smwActive && !inLauncher)) && !music.playing()) music.showBank(MusicPlayer::kBankSmwLevel);
+  return music.playerPage(this->menu);
+}
 
 // One pass of the main loop: input and menus every display refresh, then
 // `gameFrames` emulated frames (0 when this refresh repeats the last picture).

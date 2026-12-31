@@ -44,6 +44,8 @@ void Smb2Engine::frameStart(int want, bool active, bool hudAnchor) {
   if (gameplay_ || black || ++endFrames_ > 600) endFade_ = false;
   horizontal_ = ram(0x00eb) != 0;
   cam16_ = horizontal_ ? (ram(0x04bf) << 8 | ram(0x04c1)) : 0;
+  if (gameplay_ && horizontal_) early_.frame(cam16_);
+  switchFrame();
   // Jar interiors ($0628 = 1) are single-screen rooms kept beyond the area's
   // pages, switched to and from the same way: shown wide and centred, the jar
   // standing in the area's scenery (see jarTile). Vertical areas are 4:3: one
@@ -212,17 +214,92 @@ constexpr uint32_t kEdgePlaced2 = 0x12b29a;  // (Albatosses: camera + $981F[type
 // off-screen bits) / AND #$0C / BNE): in a margin she stood there and never
 // spat. In the view, she does (with the enemies active in full view).
 constexpr uint32_t kBirdoSpit = 0x12afb5;
+// A level enemy just put in its slot (X), its type and place set (LDA $90,X);
+// each object's turn, before its timers count (LDA $51,X), and after it (LDX $12).
+constexpr uint32_t kSpawned = 0x129ee6, kObjTurn = 0x129cc0, kObjDone = 0x129cfd;
 }  // namespace
 
 void Smb2Engine::markExec() {
   for (uint32_t b : {0x000000u, 0x800000u})
     for (uint32_t pc : {kSweepStart, kSweepEnd, kSpawnCheck, kNearPlayer, kSpawnSlot, kSpawnFull, kGenerator, kGatePage, kWartCol, kWartCarry, kWartHigh, kWartParadeX, kParadeStarX, kAlbatossPlaced,
-                        kBeezoPlaced, kEdgePlaced, kEdgePlaced2, kBirdoSpit})
+                        kBeezoPlaced, kEdgePlaced, kEdgePlaced2, kBirdoSpit, kSpawned, kObjTurn, kObjDone})
       snes_.markExec(pc | b, true);
+}
+
+// (a level enemy, as EarlyHold sees it)
+struct Smb2Engine::EarlyObj {
+  Smb2Engine& g;
+  int s;
+  uint8_t* w = g.snes_.wram;
+  static constexpr uint16_t kAt[] = {0x0029, 0x0015, 0x0408, 0x003d, 0x006f, 0x0033, 0x001f, 0x0412, 0x0047, 0x0086};
+  enum { kX, kXHi, kXSub, kSpd, kDir, kY, kYHi, kYSub, kYSpd, kTimer, kVars };
+  static_assert(sizeof(kAt) / sizeof(kAt[0]) == kVars, "");
+  static constexpr int kDue = 1;
+  uint8_t& var(int k) const { return w[kAt[k] + s]; }
+  uint8_t id() const { return w[0x0090 + s]; }
+  bool alive() const { return w[0x0051 + s] == 1; }
+  bool ready() const { return alive() && w[0x00a8 + s] == 0; }  // (not carried)
+  bool frozen() const { return false; }
+  bool grounded() const { return (w[0x005b + s] & 4) != 0; }
+  int away(int side, int col) const {  // (px till the 4:3 spawn column is there)
+    const int cam = w[0x04bf] << 8 | w[0x04c1];
+    return side > 0 ? col - 0x118 - cam : cam - 0x2f - col;
+  }
+  bool playerNear() const { return std::abs((var(kX) | var(kXHi) << 8) - (w[0x0028] | w[0x0014] << 8)) < 0x50; }
+  void turn() const {
+    var(kSpd) = (uint8_t)-var(kSpd);
+    var(kDir) ^= 3;
+  }
+  void keep(const uint8_t* from) const { var(kTimer) = from[kTimer]; }  // (a Bob-omb's fuse)
+  void wayTo(uint8_t* to) const {
+    to[kSpd] = var(kSpd);
+    to[kDir] = var(kDir);
+  }
+  void walkAs(const uint8_t* from) const {
+    var(kSpd) = from[kSpd];
+    var(kDir) = from[kDir];
+  }
+  EarlyHold::Kind kind() const {
+    switch (id()) {
+      case 0x01: case 0x03: case 0x04: case 0x05: case 0x07: case 0x08:  // Shy Guys, Porcupo, Snifits, Ostro
+      case 0x09: case 0x0d: case 0x24: case 0x26: return EarlyHold::kWalk;  // Bob-omb, Ninji, Panser, Autobomb
+      case 0x02: return EarlyHold::kHop;                                    // Tweeter
+    }
+    return EarlyHold::kAsIs;
+  }
+};
+constexpr uint16_t Smb2Engine::EarlyObj::kAt[];
+
+// One just loaded, the 4:3 game not there yet: its column beyond the 24 an
+// area's start looks at ($12:9C3B), or beyond the one looked at each frame.
+void Smb2Engine::takeEarly(int slot) {
+  if (slot > 4) return;
+  early_.slot[slot].side = 0;
+  if (!active_ || !horizontal_ || want_ <= 0 || (ram(0x0628) & 0x0f) == 2) return;
+  const int col = ram(0x0006) << 8 | (ram(0x0005) & 0xf0), cam = ram(0x04bf) << 8 | ram(0x04c1);
+  const int lo = (cam - 0x30) & ~15;
+  if (sweeping_ && col >= lo && col < lo + 24 * 16) return;
+  const EarlyObj o{*this, slot};
+  for (int side : {1, -1})
+    if (o.away(side, col) > 0) early_.take(slot, side, o.id(), col);
 }
 
 bool Smb2Engine::onExec(uint32_t pc) {
   pc &= 0x7fffff;
+  if (pc == kObjTurn || pc == kObjDone) {
+    const int slot = ram(0x0012);
+    if (slot < 5 && early_.slot[slot].side) {
+      const EarlyObj o{*this, slot};
+      if (!active_ || !horizontal_) early_.slot[slot].side = 0;
+      else if (pc == kObjTurn) early_.before(o, slot);
+      else early_.after(o, slot);
+    }
+    return false;
+  }
+  if (pc == kSpawned) {
+    takeEarly(snes_.cpu.r.x & 0xff);
+    return false;
+  }
   if (pc == kSweepStart) {
     int e = std::min(want_, 112);
     if (!active_ || e <= 0 || !horizontal_ || (ram(0x0628) & 0x0f) == 2) return false;
@@ -490,9 +567,12 @@ void Smb2Engine::saveExt(std::vector<uint8_t>& out) const {
   w.v(bandAdj_);
   w.v((uint8_t)jar_);
   w.v((uint8_t)1);  // (generators kept to the 4:3 edges: see generators)
+  w.v(early_.camera);
+  w.v(early_.slot);
 }
 
 bool Smb2Engine::loadExt(const uint8_t* p, size_t n) {
+  early_.reset();
   if (n < SpawnCatchUp::kSaveSize) return false;
   ExtReader r{p + SpawnCatchUp::kSaveSize, p + n};
   bool swept, sub, seen[3][8];
@@ -552,6 +632,9 @@ bool Smb2Engine::loadExt(const uint8_t* p, size_t n) {
   uint8_t gen43 = 0;
   r.v(gen43);
   if (!r.ok || !gen43) restoreGenerator();
+  r.v(early_.camera);
+  r.v(early_.slot);
+  if (!r.ok) early_.reset();
   return true;
 }
 
@@ -680,14 +763,17 @@ void Smb2Engine::beginLine(Ppu& ppu, int row) {
 // the life meter (OAM #0 on, pinned to the display edge) trailed the view by
 // a frame while it moved at an area edge, and the pause box ($022B: its
 // opening, 0 when not paused) stayed at its 4:3 spot. Place them for this
-// frame's view: the meter at the edge, the box centred.
+// frame's view: the meter at the edge, the box centred. (Re-anchor HUD off:
+// the meter where it is on the 4:3 picture centred, as the status lines of
+// the other games. It went with the picture as the view shifted at an area
+// edge, sliding across the screen as the player walked from a door.)
 void Smb2Engine::placeHudSprites(Ppu& ppu) {
-  int hearts = gameplay_ && hudAnchor_ ? std::min(ram(0x04c4) + 2, 4) : 0;
+  int hearts = gameplay_ ? std::min(ram(0x04c4) + 2, 4) : 0;
   bool paused = gameplay_ && ram(0x022b) != 0;
   for (int i = 0; i < 128; i++) {
     bool set = false;
     if (i < hearts) {
-      ppu.objTrueX[i] = (int16_t)(8 - extL_);
+      ppu.objTrueX[i] = (int16_t)(hudAnchor_ ? 8 - extL_ : 8 + ext_ - extL_);
       set = true;
     } else if (paused) {
       int x9 = ppu.oam[i * 4] | ((ppu.oam[512 + (i >> 2)] >> ((i & 3) * 2)) & 1) << 8;
@@ -800,6 +886,8 @@ void Smb2Engine::findWalledVertical() {
       for (int t = 0; t < 512; t++) g[t].clear();
     auto key = [&](int o) { return w[o] | (w[o + 0x7000] ? 0x100 : 0); };
     for (bool& b : selfH_) b = false;
+    static int selfN[512], pairN[512];
+    for (int t = 0; t < 512; t++) selfN[t] = pairN[t] = 0;
     // (how often each tile has something beside it towards the nearer edge,
     // out of how often it is seen there: see noneL_)
     static int nearL[512], nearR[512], solidL[512], solidR[512];
@@ -811,6 +899,8 @@ void Smb2Engine::findWalledVertical() {
         if (c - 1 >= 7) nearR[a]++, solidR[a] += !passable(b);
         if (a == 0x40 || b == 0x40) continue;
         if (a == b) selfH_[a] = true;  // (a tile beside itself: one wall of one tile)
+        pairN[a]++, pairN[b]++;
+        if (a == b) selfN[a] += 2;
         if (a == b) continue;
         left[b][a]++;
         right[a][b]++;
@@ -839,6 +929,7 @@ void Smb2Engine::findWalledVertical() {
         surfaceOf_[t] = (int16_t)best;
       }
     }
+    for (int t = 0; t < 512; t++) selfRun_[t] = selfN[t] > 0 && selfN[t] * 3 >= pairN[t];
     // (only what is seen beside it often: a pair seen once or twice led into
     // odd tiles, 5-3's logs and pillars out in the sand)
     // (and which tiles are the walls': those seen in the edge columns)
@@ -934,6 +1025,29 @@ void Smb2Engine::findWalledVertical() {
         }
         r = r1;
       }
+      // (The area's floor, its lowest row at this edge, an end piece alone
+      // in the edge column with the platform's middle inside it (not its
+      // other end) and nothing under that: carried on as the floor under a
+      // wall is, its end piece at the margin's far side (5-2's vine climb,
+      // the bottom cloud, user; 7-1's climb and Birdo room). Not a
+      // platform's end higher up: the margin stays open there.)
+      {
+        const int c = side ? 15 : 0, d = side ? -1 : 1;
+        auto at2 = [&](int q, int cc) { return key(base + (q / 15) * 0xf0 + (q % 15) * 16 + cc); };
+        int q = rows - 1;
+        while (q >= 0 && at2(q, c) == 0x40) q--;
+        if (q > 0 && runOpen_[side][q] && at2(q - 1, c) == 0x40) {
+          int e = at2(q, c), m = at2(q, c + d), n = 0;
+          while (n < 14 && at2(q, c + d * (1 + n)) == m) n++;
+          bool below = false;
+          for (int qq = q + 1; qq < rows; qq++)
+            for (int k = 0; k <= n; k++) below |= at2(qq, c + d * k) != 0x40;
+          if (m != 0x40 && m != e && n >= 1 && !(side ? noneL_ : noneR_)[m] && !below && !edgeOnly_[e]) {
+            runOpen_[side][q] = false;
+            floorUnder_[side][q] = true;
+          }
+        }
+      }
     }
     for (int t = 0; t < 512; t++) {
       nextL_[t] = nextR_[t] = -1;
@@ -990,7 +1104,11 @@ int Smb2Engine::playerReachesEdge() const {
   int rows = pages * 15;
   auto open = [&](int r, int c) {
     int o = base + (r / 15) * 0xf0 + (r % 15) * 16 + c;
-    return (w[o] == openBg_ && !w[o + 0x7000]) || passable(w[o] | (w[o + 0x7000] ? 0x100 : 0));
+    // (and the green hills, bodies $C7-$C9 and tops $CA-$D3: walked in front
+    // of, stood on from above only; 1-1's first area, its floor and the hills
+    // by its door: the dimming went as the player walked past them)
+    const int key = w[o] | (w[o + 0x7000] ? 0x100 : 0);
+    return (w[o] == openBg_ && !w[o + 0x7000]) || passable(key) || (key >= 0xc7 && key <= 0xd3);
   };
   // (the rows on screen, and one beyond each way)
   int top = (ram(0x00ca) << 8 | ram(0x00cb)) / 16 - 1, bottom = top + 16;
@@ -1010,9 +1128,15 @@ int Smb2Engine::playerReachesEdge() const {
     const int dr[] = {1, -1, 0, 0}, dc[] = {0, 0, 1, -1};
     for (int k = 0; k < 4; k++) {
       int rr = r + dr[k], cc = c + dc[k];
-      if (rr < 0 || rr >= rows || rr < top || rr > bottom || seen[rr * 16 + cc] || !open(rr, cc)) continue;
-      seen[rr * 16 + cc] = 1;
-      todo.push_back(rr * 16 + cc);
+      // (Off the left of the area's very first row, or the right of its last,
+      // there is no tile: `seen` was read and written a byte outside it. As a
+      // vine was climbed off an area's top, that broke the heap on Linux and
+      // under Proton, and the game crashed; Windows' heap happened to have a
+      // byte there that isn't 0, so it was passed over.)
+      const int at = rr * 16 + cc;
+      if (rr < 0 || rr >= rows || rr < top || rr > bottom || at < 0 || at >= rows * 16 || seen[at] || !open(rr, cc)) continue;
+      seen[at] = 1;
+      todo.push_back(at);
     }
   }
   return sides;
@@ -1060,8 +1184,11 @@ int Smb2Engine::openVerticalTile(int tx, int ty, int screenX, uint16_t* entry, b
   if (frow < 160 && floorUnder_[fside][frow]) {
     int ed = at(fside ? 15 : 0), in1 = at(fside ? 14 : 1);
     int ek = w[ed] | (w[ed + 0x7000] ? 0x100 : 0), ik = w[in1] | (w[in1 + 0x7000] ? 0x100 : 0);
-    int far = fside ? 256 + extR_ - 16 : -extL_;  // (the margin's last 16 px)
-    bool last = fside ? screenX >= far : screenX < far + 16;
+    // (the margin's last block, the one its outer edge cuts: by whole 16 px
+    // blocks, as the area's are, not 16 px from the edge, which split the
+    // end piece over two blocks, 7-1's Birdo room's cloud floor)
+    auto block = [](int x) { return x >= 0 ? x / 16 : -((15 - x) / 16); };
+    bool last = block(screenX) == block(fside ? 256 + extR_ - 1 : -extL_);
     if (ik != 0x40) {
       *entry = keyEntry(last && (screenX < 0 || screenX >= 256) ? ek : ik, tx & 1, ty & 1);
       if (keyOut) *keyOut = ek;
@@ -1070,9 +1197,12 @@ int Smb2Engine::openVerticalTile(int tx, int ty, int screenX, uint16_t* entry, b
   }
   if (screenX >= 0 && screenX < 256) {
     // (only where the margin goes on with what that face has inside it,
-    // 8-1's bricks: not blocks of their own at the edge, 4-3's ice)
+    // 8-1's bricks: not blocks of their own at the edge, 4-3's ice; and a
+    // face seen elsewhere too, a hill's outlined side the area starts at the
+    // screen's edge, the hill carried on past it: 3-1's waterfall hills, a
+    // line down the 4:3 edge, user)
     int ed = at(screenX < 128 ? 0 : 15), k = w[ed] | (w[ed + 0x7000] ? 0x100 : 0);
-    if (!edgeOnly_[k] || innerTile_[k]) return PpuHooks::kWideVram;
+    if (innerTile_[k]) return PpuHooks::kWideVram;
     int inside = (screenX < 128 ? rawR_ : rawL_)[k];
     if (inside < 0 || inside == openBg_) return PpuHooks::kWideVram;
     int r = openVerticalTile(tx, ty, screenX < 128 ? -1 : 256, entry, oneScreen);
@@ -1117,8 +1247,49 @@ int Smb2Engine::openVerticalTile(int tx, int ty, int screenX, uint16_t* entry, b
     if (keyOut) *keyOut = d % 2 ? t1 : t0;
     return PpuHooks::kWideEntry;
   }
+  // (A wall's top or bottom edge at the screen's edge, its corner inside
+  // it: the edge piece goes on as it does along the wall elsewhere, beside
+  // itself. 5-3's sand walls' underside: a corner piece came out instead,
+  // its outline gone and a row of speckles in its place.)
+  // (and its inside, a face of the wall in the next column: the wall goes on, 5-3's right wall)
+  // (Not a face drawn only at the screen's edge: 4-3's tower, its bricks and column pieces go on.)
+  // (Running along itself: not a side face beside itself once or twice, 3-1's
+  // hills' outlined left side (a small hill's two side by side), repeated in
+  // stripes over their insides.)
+  if (selfRun_[t0] && !edgeOnly_[t0] && !innerTile_[t0] && t1 != t0 && t1 != kBlank && t1 != openBg_) {
+    *entry = keyEntry(t0, tx & 1, ty & 1);
+    if (keyOut) *keyOut = t0;
+    return PpuHooks::kWideEntry;
+  }
+  // (A notch in such a wall, a few rows of it cut back from the edge (5-3's
+  // tree climb, the left wall): the wall goes on over it, as above and
+  // below. Taken for a face with nothing inside, the walls' commonest inner
+  // tile came out, a corner piece, a grid of speckles.)
+  {
+    const int rows = pages * 15;
+    auto rowKey = [&](int q, int c) { return key(base + (q / 15) * 0xf0 + (q % 15) * 16 + c); };
+    auto wallRow = [&](int q) {
+      if (q < 0 || q >= rows) return -1;
+      int a = rowKey(q, side ? 15 : 0), b = rowKey(q, side ? 14 : 1);
+      return selfRun_[a] && !edgeOnly_[a] && !innerTile_[a] && b != a && b != kBlank && b != openBg_ ? a : -1;
+    };
+    int up = -1, dn = -1;
+    for (int q = frow - 1; q >= frow - 4 && up < 0; q--) up = wallRow(q) >= 0 ? q : -1;
+    for (int q = frow + 1; q <= frow + 4 && dn < 0; q++) dn = wallRow(q) >= 0 ? q : -1;
+    if (up >= 0 && dn >= 0 && dn - up - 1 <= 4) {
+      int t = wallRow(up);
+      if (wallRow(dn) == t && wallRow(up - 1) == t && wallRow(dn + 1) == t) {
+        *entry = keyEntry(t, tx & 1, ty & 1);
+        if (keyOut) *keyOut = t;
+        return PpuHooks::kWideEntry;
+      }
+    }
+  }
   int o1 = at(side ? 1 : 14), o2 = at(side ? 2 : 13);
-  bool across = w[in2] != w[in] && w[o1] != kBlank && w[o1] != openBg_ && w[o1] == w[o2];
+  // (and that row the same thing this side: the platform going on round the
+  // area, not a brick wall at this edge beside the other edge's ledge, 3-3's
+  // climb: its walls' top rows came out as the girder platforms)
+  bool across = w[in2] != w[in] && w[o1] != kBlank && w[o1] != openBg_ && w[o1] == w[o2] && (w[o1] == w[e] || w[o1] == w[in]);
   if (next[key(e)] >= 0) {
     // (Through the walls' tiles only: past them, the last two turn about,
     // a wall of two pieces in step; 5-3's logs and pillars beside its sand
@@ -1646,6 +1817,68 @@ void Smb2Engine::applyCheats(uint32_t f) {
     w[0x054e] = w[0x054f] = w[0x0552] = w[0x0553] = 0x90;
   }
   if (f & kCheatFloat) w[0x0555] = 0x3c;
+}
+
+// ---------------------------------------------------------------------------
+// Switch Characters (the option): L / R change who is played, in the select
+// screen's order, in the middle of a level. (The game reads neither in play:
+// only paused, L + R held as Select is pressed, which is left alone.) Who it is
+// is $008F: the sprites, the level's count at its end and the select screen go
+// by it each time. The rest is copied as a level starts ($12:FA10-FA4C): their
+// colours to $12D0 and their strengths (pulling, jumps, float, gravity, speed)
+// to $0548-$055E.
+namespace {
+constexpr uint32_t kCharStatAt = 0x11ba3c, kCharStats = 0x11ba40, kCharColours = 0x11ba9c;
+constexpr int kCharStatLen = 0x17;
+constexpr uint8_t kCharOrder[4] = {0, 3, 2, 1};  // Mario, Luigi, Toad, Peach
+}  // namespace
+
+void Smb2Engine::setCharacter(int c) {
+  uint8_t* w = snes_.wram;
+  w[0x008f] = (uint8_t)c;
+  const uint32_t from = kCharStats + snes_.peek(kCharStatAt + c);
+  for (int i = 0; i < kCharStatLen; i++) w[0x0548 + i] = snes_.peek(from + i);
+  w[0x04ca] = std::min(w[0x04ca], w[0x0555]);  // (what is left of Peach's float: hers only)
+  // (the colours in use $0C00 with them, unless the star's are flashing there:
+  // it puts $12D0's back)
+  const bool plain = std::equal(w + 0x12d0, w + 0x12f0, w + 0x0c00);
+  for (int i = 0; i < 0x20; i++) {
+    w[0x12d0 + i] = snes_.peek(kCharColours + 0x20 * c + i);
+    if (plain) w[0x0c00 + i] = w[0x12d0 + i];
+  }
+}
+
+void Smb2Engine::switchFrame() {
+  const uint16_t pad = warpStage_ ? 0 : snes_.input[0], fresh = pad & ~padPrev_;
+  padPrev_ = pad;
+  if (!switchChars || !gameplay_) return;
+  uint8_t* w = snes_.wram;
+  const int cur = w[0x008f] & 3;
+  // The palette on screen (sprites' first) from $0C00, a frame after: with the
+  // new one's first sprite tiles. (The game sends it only as it changes it.
+  // Told by its being another's: a state saved between the two has it too.)
+  uint16_t* cg = snes_.ppu.cgram + 128;
+  const auto colour = [&](int c, int i) { return (uint16_t)(snes_.peek16(kCharColours + 0x20 * c + 2 * i) & 0x7fff); };
+  const auto shows = [&](int c) {
+    for (int i = 1; i < 16; i++)
+      if ((cg[i] & 0x7fff) != colour(c, i)) return false;
+    return true;
+  };
+  for (int c = 0; c < 4; c++)
+    if (c != cur && shows(c))
+      for (int i = 0; i < 16; i++) cg[i] = (uint16_t)(w[0x0c00 + 2 * i] | w[0x0c01 + 2 * i] << 8);
+  const bool l = fresh & kPadL, r = fresh & kPadR;
+  if (l == r) return;
+  // In play only: walking about or climbing ($50: 0, 1; not lifting, in a door
+  // or a jar, dying, shrinking), not paused ($022B), nothing asked for ($04ED),
+  // the screen lit.
+  if (w[0x0050] > 1 || w[0x022b] || w[0x04ed] || snes_.ppu.forcedBlank() || snes_.ppu.brightness() < 15) return;
+  // (Nor going dark in a doorway: his colours in use not his own, no star on.)
+  if (!w[0x04e1] && !std::equal(w + 0x12d0, w + 0x12f0, w + 0x0c00)) return;
+  int at = 0;
+  while (kCharOrder[at] != cur) at++;
+  setCharacter(kCharOrder[(at + (r ? 1 : 3)) & 3]);
+  w[0x1de3] = 0x01;  // (the select screen's cursor's sound)
 }
 
 // ---------------------------------------------------------------------------

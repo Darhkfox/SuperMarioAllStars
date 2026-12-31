@@ -33,6 +33,8 @@ public:
   // busy scenes ran past the frame (slowdown). Set before each frame.
   void setCpuFast(bool fast) { cpuFast_ = fast; }
   bool cpuFast() const { return cpuFast_; }
+  uint8_t hdmaEnabled() const { return hdmaen_; }  // (debugging)
+  uint8_t dmaDest(int c) const { return dma_[c & 7].bbad; }
 
   // Side-effect-free memory access for tools and game hooks
   uint8_t peek(uint32_t adr) const;
@@ -52,6 +54,7 @@ public:
   std::vector<uint8_t> rom;
   uint8_t sram[0x2000];
   bool sramDirty = false;
+  size_t sramSize() const { return (size_t)sramMask_ + 1; }  // (the cartridge's: what a save file holds)
   // Extra ROM space mapped at banks $60-$6F:$8000-$FFFF for patch code.
   std::vector<uint8_t> patchRom;
   // MSU-1 (an MSU-1 patch's music pack, see core/msu1.h): absent unless one is chosen.
@@ -68,6 +71,12 @@ public:
   struct StateExt {
     virtual std::vector<uint8_t> saveExt() const = 0;
     virtual void loadExt(const uint8_t* data, size_t size) = 0;
+    // (a state the game can't take, its console's ROM another: refused whole)
+    virtual bool acceptsExt(const uint8_t* data, size_t size) const {
+      (void)data;
+      (void)size;
+      return true;
+    }
 
   protected:
     ~StateExt() = default;
@@ -116,6 +125,8 @@ public:
   std::vector<uint8_t> saveState() const;
   bool loadState(const std::vector<uint8_t>& data);  // leaves the machine unchanged on failure
   bool loadStateRaw(const std::vector<uint8_t>& data);
+  // A byte of work RAM ($7E0000 + addr) as a saved state holds it, without loading it; -1: not a state.
+  static int stateWram(const std::vector<uint8_t>& data, uint32_t addr);
 
   void stepInstruction();
 
@@ -190,6 +201,9 @@ private:
   void* portCtx_ = nullptr;
 
   size_t romMask_ = 0;
+  // The cartridge's save RAM as its header gives it, mirrored through the
+  // 8 KB array: All-Stars 8 KB, Super Mario World 2 KB.
+  uint16_t sramMask_ = 0x1fff;
 
   void tick(int mc);
   void buildLineEvents();

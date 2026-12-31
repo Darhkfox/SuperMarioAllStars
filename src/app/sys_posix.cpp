@@ -51,6 +51,11 @@ bool fileExists(const std::wstring& path) {
   return stat(narrowUtf8(path).c_str(), &st) == 0;
 }
 
+bool moveFile(const std::wstring& from, const std::wstring& to) {
+  if (fileExists(to)) return false;
+  return std::rename(narrowUtf8(from).c_str(), narrowUtf8(to).c_str()) == 0;
+}
+
 bool fileModified(const std::wstring& path, int* day, int* month, int* hour, int* minute) {
   struct stat st;
   if (stat(narrowUtf8(path).c_str(), &st) != 0) return false;

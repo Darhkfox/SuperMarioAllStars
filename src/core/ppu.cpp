@@ -410,7 +410,8 @@ void Ppu::renderBg(int l, int row, int x0, int x1) {
     }
     int sx = x;
     if (msize > 1) sx = x - floorMod(x, msize);
-    int hofs = (b.hofs + bgHofsAdj[l]) & 0x3ff, vofs = b.vofs + (sub_ ? subVofs_[l] : 0);
+    const bool keep = x >= bgAdjKeepLo[l] && x <= bgAdjKeepHi[l];
+    int hofs = (b.hofs + (keep ? 0 : bgHofsAdj[l])) & 0x3ff, vofs = b.vofs + (keep ? 0 : bgVofsAdj[l]) + (sub_ ? subVofs_[l] : 0);
     if (opt && sx >= 0 && sx < 256) {
       int col = (sx + (hofs & 7)) >> 3;
       if (col > 0) {
@@ -449,6 +450,7 @@ void Ppu::renderBg(int l, int row, int x0, int x1) {
     if (opt || key != cachedKey) {  // offset-per-tile: fetch every pixel
       cachedKey = key;
       uint16_t e;
+      fetchPy = py;
       int wr = (margin || wideFetchAll[l]) && hooks ? hooks->fetchWideTile(*this, l, tx, ty, x, &e)
                                                     : PpuHooks::kWideVram;
       if (wr == PpuHooks::kWideBlank) {
@@ -591,8 +593,40 @@ void Ppu::renderObj(int row, int x0, int x1) {
 
   // (Sprites with their own colours (SMB1 co-op's Luigi) go behind the rest:
   // his OAM entries come before Mario's, and overlapping him cut Mario in half.)
-  if (objAltMask[0] | objAltMask[1])
+  if ((objAltMask[0] | objAltMask[1]) && !objAltInPlace)
     std::stable_partition(list, list + count, [&](int idx) { return !((objAltMask[idx >> 6] >> (idx & 63)) & 1); });
+  // (a hook's margin sprites first: the console's drawn over them)
+  for (int k = 0; k < wideObjCount; k++) {
+    const WideObj& o = wideObj[k];
+    const int w = kObjSizes[objSize_][o.big ? 1 : 0][0], h = kObjSizes[objSize_][o.big ? 1 : 0][1];
+    int sy = (row - o.y) & 0xff;
+    if (sy >= h || o.x <= x0 - w || o.x >= x1) continue;
+    if (o.attr & 0x80) sy = h - 1 - sy;
+    const int tileBase = o.tile | ((o.attr & 1) << 8), pal = (o.attr >> 1) & 7, pri = ((o.attr >> 4) & 3) + 1;
+    const bool hf = o.attr & 0x40;
+    const int nTiles = w >> 3;
+    for (int c = 0; c < nTiles; c++) {
+      const int tx = o.x + c * 8;
+      const int col = hf ? nTiles - 1 - c : c;
+      int t = ((tileBase & 0xf0) + ((sy >> 3) << 4)) & 0xf0;
+      t |= (tileBase + col) & 0x0f;
+      uint16_t adr = objBase_ + t * 16;
+      if (tileBase & 0x100) adr += (objNameSel_ + 1) << 12;
+      adr = (adr + (sy & 7)) & 0x7fff;
+      const uint16_t w0 = vram[adr], w1 = vram[(adr + 8) & 0x7fff];
+      for (int px = 0; px < 8; px++) {
+        const int x = tx + px;
+        if (x < x0 || x >= x1 || (x >= 0 && x < 256) || x < objShowLo || x >= objShowHi) continue;
+        const int s = hf ? px : 7 - px;
+        const uint8_t p = ((w0 >> s) & 1) | (((w0 >> (s + 8)) & 1) << 1) | (((w1 >> s) & 1) << 2) |
+                          (((w1 >> (s + 8)) & 1) << 3);
+        if (!p) continue;
+        out[x].col = cgram[128 + pal * 16 + p];
+        out[x].pri = pri;
+        out[x].pal = pal;
+      }
+    }
+  }
   int tiles = 0;
   for (int k = count - 1; k >= 0; k--) {
     int idx = list[k];
@@ -605,6 +639,7 @@ void Ppu::renderObj(int row, int x0, int x1) {
     int sx = (objTrueXSet[idx] ? objTrueX[idx] : x9 < split ? x9 : x9 - 512) + (sub_ ? objSubDx_[idx] : 0);
     for (int z = 0; z < objZoneCount; z++) {
       const PpuObjZone& zn = objZones[z];
+      if (zn.only >= 0 && zn.only != idx) continue;
       int ty = y >= 240 ? y - 256 : y;
       if (sx >= zn.x0 && sx < zn.x1 && ty >= zn.y0 && ty < zn.y1) {
         sx += zn.dx;
@@ -615,6 +650,7 @@ void Ppu::renderObj(int row, int x0, int x1) {
     int tileBase = oam[idx * 4 + 2] | ((attr & 1) << 8);
     int pal = (attr >> 1) & 7;
     const bool alt = (objAltMask[idx >> 6] >> (idx & 63)) & 1;
+    const bool altCol = alt && !((objAltOwnMask[idx >> 6] >> (idx & 63)) & 1);
     const bool alt2 = (objAlt2Mask[idx >> 6] >> (idx & 63)) & 1;
     int pri = ((attr >> 4) & 3) + 1;
     bool hf = attr & 0x40, vf = attr & 0x80;
@@ -656,7 +692,7 @@ void Ppu::renderObj(int row, int x0, int x1) {
         uint8_t p = ((w0 >> s) & 1) | (((w0 >> (s + 8)) & 1) << 1) | (((w1 >> s) & 1) << 2) |
                     (((w1 >> (s + 8)) & 1) << 3);
         if (!p) continue;
-        out[x].col = alt                                  ? objAltColors[p]
+        out[x].col = altCol                               ? objAltColors[p]
                      : alt2                               ? objAlt2Colors[p]
                      : (objPalOverrideMask & (1 << pal)) ? objPalOverride[pal][p]
                                                           : cgram[128 + pal * 16 + p];
@@ -685,6 +721,7 @@ void Ppu::computeWindows(int x0, int x1) {
         w1 = inv1;
         w2 = inv2;
       } else {
+        if (wideWindowMode == 2) ex = ex < 0 ? -1 - ex : ex > 255 ? 511 - ex : ex;
         if (ex < 0) ex = 0;
         if (ex > 255) ex = 255;
         w1 = (ex >= winL_[0] && ex <= winR_[0]) != inv1;
@@ -725,7 +762,7 @@ void Ppu::edgeRemap(int l, PpuLayerRemap* rm) {
     for (int k = 1; k < 8 && blank; k++) blank = same(at(right, 0), at(right, k));
     for (int s = 0; s <= (blank ? 8 : 0); s += 8)
       for (int p = 1; p <= 96; p++) {
-        int n = std::max(32, 2 * p), k = 0;
+        int n = std::max(rm->repeatMin ? (int)rm->repeatMin : 32, 2 * p), k = 0;
         while (k < n && s + k + p < 256 && same(at(right, s + k), at(right, s + k + p))) k++;
         if (k == n) {
           *skip = s;
@@ -739,6 +776,13 @@ void Ppu::edgeRemap(int l, PpuLayerRemap* rm) {
   };
   int sl, pl, sr, pr;
   bool fl = find(false, &sl, &pl), fr = find(true, &sr, &pr);
+  // (Mirrored or left transparent, a blank edge column is not covered: it stays
+  // as it is. Skipped, nothing drew it: SMB3's ending had one line of its hills
+  // missing for 8 px at the 4:3 edge, where those pixels happened to be alike.)
+  if (rm->edge != 1) {
+    if (!fl) sl = 0;
+    if (!fr) sr = 0;
+  }
   int L = extL, R = extR, DL = rm->mirror ? rm->mirror : L, DR = rm->mirror ? rm->mirror : R;
   if (rm->mirror == 0xff) {
     // The shape the edge cuts through: from the edge (or up to 16 px in, as
@@ -804,19 +848,25 @@ void Ppu::renderLine(int line) {
   uint32_t* fb = frame + row * kLineW;
 
   // Per-line hook configuration (the hook may also change extL/extR at row 0)
-  for (auto& r : layerRemap) r.count = r.edge = r.mirror = 0;
+  for (auto& r : layerRemap) r.count = r.edge = r.mirror = r.repeatMin = 0;
   objZoneCount = 0;
   objAltMask[0] = objAltMask[1] = 0;
+  objAltOwnMask[0] = objAltOwnMask[1] = 0;
+  objAltInPlace = false;
   objAlt2Mask[0] = objAlt2Mask[1] = 0;
   for (int l = 0; l < 4; l++) {
     hideWideBg[l] = false;
     bgHofsAdj[l] = 0;
+    bgVofsAdj[l] = 0;
+    bgAdjKeepLo[l] = 1;
+    bgAdjKeepHi[l] = 0;
     wideFetchAll[l] = false;
   }
   hideWideObj = false;
   maskWide = false;
   subStill = false;
   dimLeft = dimRight = 0;
+  dimKeep = -1;
   wideWindowMode = 0;
   wideShowLo = -kMaxExt;
   wideShowHi = 256 + kMaxExt;
@@ -840,7 +890,7 @@ void Ppu::renderLine(int line) {
     lineExt_[scrollCur_][row] = (int16_t)eL;
     for (int l = 0; l < 4; l++) {
       lineScroll_[scrollCur_][l][row][0] = (int16_t)((bg_[l].hofs + bgHofsAdj[l]) & 0x3ff);
-      lineScroll_[scrollCur_][l][row][1] = (int16_t)(bg_[l].vofs & 0x3ff);
+      lineScroll_[scrollCur_][l][row][1] = (int16_t)((bg_[l].vofs + bgVofsAdj[l]) & 0x3ff);
     }
   }
   if (forcedBlank_) {
@@ -1255,7 +1305,7 @@ void Ppu::composeLine(uint32_t* fb, int x0, int x1, int eL, int eR) {
       }
     }
     int dim = x < 0 ? dimLeft : x >= 256 ? dimRight : 0;
-    if (dim > 0 && mainL != 4) {  // (the margins' scenery; sprites, the HUD, as they are)
+    if (dim > 0 && mainL != 4 && mainL != dimKeep) {  // (the margins' scenery; sprites, the HUD, as they are)
       int k = 256 - dim;
       fb[x + kMaxExt] = (uint32_t(lut[r] * k >> 8) << 16) | (uint32_t(lut[g] * k >> 8) << 8) | (lut[b] * k >> 8);
     } else {
@@ -1282,6 +1332,9 @@ std::string Ppu::debugString() const {
                    "objsel size=%d base=%04X W1=%d-%d W2=%d-%d\n",
                    mode_, bg3Priority_, tm_, ts_, tmw_, tsw_, cgwsel_, cgadsub_, brightness_, forcedBlank_, objSize_,
                    objBase_, winL_[0], winR_[0], winL_[1], winR_[1]);
+  n += snprintf(buf + n, sizeof buf - n, "winsel=%X %X %X %X %X %X logic=%X %X %X %X %X %X fixed=%d,%d,%d setini=%02X\n",
+                winSel_[0], winSel_[1], winSel_[2], winSel_[3], winSel_[4], winSel_[5], winLogic_[0], winLogic_[1],
+                winLogic_[2], winLogic_[3], winLogic_[4], winLogic_[5], fixedR_, fixedG_, fixedB_, setini_);
   for (int l = 0; l < 4; l++) {
     n += snprintf(buf + n, sizeof buf - n, "BG%d map=%04X size=%d chr=%04X big=%d hofs=%d vofs=%d win=%X\n", l + 1,
                   bg_[l].mapBase, bg_[l].mapSize, bg_[l].charBase, bg_[l].bigTiles, bg_[l].hofs, bg_[l].vofs,

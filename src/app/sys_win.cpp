@@ -57,6 +57,8 @@ bool readText(const std::wstring& path, std::string& out) {
 
 bool fileExists(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
+bool moveFile(const std::wstring& from, const std::wstring& to) { return MoveFileExW(from.c_str(), to.c_str(), 0) != 0; }
+
 bool fileModified(const std::wstring& path, int* day, int* month, int* hour, int* minute) {
   WIN32_FILE_ATTRIBUTE_DATA fa;
   if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) return false;

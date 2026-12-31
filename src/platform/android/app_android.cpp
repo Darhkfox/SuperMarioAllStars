@@ -99,7 +99,7 @@ void App::applyDisplayMode() {}
 
 // The ROM: in the app's own "roms" folder (where the picker copies it), or its
 // external files folder (Android/data/<app>/files, and a "roms" folder there).
-bool App::findRom(std::wstring* out) {
+bool App::findRom(std::wstring* out, RomCheck accept) {
   for (const std::wstring& dir : romDirs(exeDir)) {
     std::vector<std::wstring> names;
     if (!listFiles(dir, names)) continue;
@@ -112,7 +112,7 @@ bool App::findRom(std::wstring* out) {
       if (!sfc) continue;
       std::wstring p = pathJoin(dir, n);
       std::vector<uint8_t> data;
-      if (readAll(p, data) && isSmasRom(data, nullptr)) {
+      if (readAll(p, data) && accept(data, nullptr)) {
         *out = p;
         return true;
       }
@@ -214,6 +214,7 @@ bool App::init() {
   const char* external = SDL_AndroidGetExternalStoragePath();
   shotDir = pathJoin(external ? widenUtf8(external) : exeDir, L"screenshots");
   msuDir = pathJoin(external ? widenUtf8(external) : exeDir, L"msu");  // (MSU-1 packs: copied in over USB)
+  patchDir = pathJoin(external ? widenUtf8(external) : exeDir, L"patches");  // (ROM patches: likewise)
   makeDir(saveDir);
   makeDir(pathJoin(exeDir, L"roms"));
   if (!cfg.load(configPath)) cfg.save(configPath);

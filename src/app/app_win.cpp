@@ -17,7 +17,7 @@ std::wstring dirOf(const std::wstring& p) { return pathDir(p); }
 LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
 }  // namespace
 
-bool App::findRom(std::wstring* out) {
+bool App::findRom(std::wstring* out, RomCheck accept) {
   std::vector<std::wstring> dirs;
   dirs.push_back(exeDir);
   dirs.push_back(exeDir + L"\\roms");
@@ -37,7 +37,7 @@ bool App::findRom(std::wstring* out) {
       do {
         std::wstring p = dir + L"\\" + fd.cFileName;
         std::vector<uint8_t> data;
-        if (readAll(p, data) && isSmasRom(data, nullptr)) {
+        if (readAll(p, data) && accept(data, nullptr)) {
           FindClose(fh);
           *out = p;
           return true;
@@ -51,12 +51,19 @@ bool App::findRom(std::wstring* out) {
 
 void App::applyDisplayMode() {
   monitors = enumerateMonitors();
+  // (Windows minimises a window that loses exclusive fullscreen: shown again
+  // first, or it stays a black, minimised window)
+  if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
   // Leave exclusive fullscreen first: it is re-entered below on the chosen
   // monitor (the monitor may have changed, or Windows may have dropped it).
   if (video.exclusive()) video.setExclusive(false, nullptr);
   MonitorInfo mon = findMonitor(monitors, cfg.monitor);
+  // (the style changed as it is: not shown by it, still the size it was
+  // made at, at its first place; SWP_SHOWWINDOW below shows it, placed. At
+  // startup it showed for a moment as a white box in the corner.)
+  const DWORD shown = IsWindowVisible(hwnd) ? WS_VISIBLE : 0;
   if (cfg.displayMode == DisplayMode::Windowed) {
-    SetWindowLongW(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+    SetWindowLongW(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | shown);
     int mw = mon.work.right - mon.work.left, mh = mon.work.bottom - mon.work.top;
     double aspect = 16.0 / 9.0;
     switch (cfg.aspect) {
@@ -78,7 +85,7 @@ void App::applyDisplayMode() {
     int x = mon.work.left + (mw - ww) / 2, y = mon.work.top + (mh - wh) / 2;
     SetWindowPos(hwnd, HWND_NOTOPMOST, x, y, ww, wh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
   } else {
-    SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+    SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP | shown);
     SetWindowPos(hwnd, HWND_TOP, mon.rect.left, mon.rect.top, mon.rect.right - mon.rect.left,
                  mon.rect.bottom - mon.rect.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     if (cfg.displayMode == DisplayMode::Exclusive) {
@@ -86,8 +93,15 @@ void App::applyDisplayMode() {
       bool ok = video.setExclusive(true, mon.handle);
       logf("exclusive fullscreen: %s (hr 0x%08lx, %s)", ok ? "on" : "failed", (unsigned long)video.lastError(),
            video.diag().c_str());
-      if (!ok) {
-        menu.notify("Exclusive fullscreen unavailable - using borderless");
+      if (ok) {
+        exclusiveTries = 0;
+      } else {
+        // (not available just now, DXGI_ERROR_NOT_CURRENTLY_AVAILABLE: another
+        // window over it; tried again from the main loop. Else given up.)
+        const bool later = video.lastError() == (long)DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;
+        const bool fresh = exclusiveTries == 0 || exclusiveTries >= kExclusiveTries;  // (not one of the retries)
+        if (fresh) menu.notify("Exclusive fullscreen unavailable - using borderless");
+        exclusiveTries = !later ? kExclusiveTries : fresh ? 1 : exclusiveTries + 1;
       }
     }
   }
@@ -174,9 +188,10 @@ bool App::init(HINSTANCE inst) {
   wchar_t path[MAX_PATH];
   GetModuleFileNameW(nullptr, path, MAX_PATH);
   exeDir = dirOf(path);
-  g_log = _wfopen(pathJoin(exeDir, L"smas_port.log").c_str(), L"w");
+  // (Super Mario World on its own: its own settings and log, so both apps can share a folder)
+  g_log = _wfopen(pathJoin(exeDir, kSmwOnly ? L"smw_port.log" : L"smas_port.log").c_str(), L"w");
   logf("starting, exe dir %s", narrow(exeDir).c_str());
-  configPath = exeDir + L"\\smas_port.ini";
+  configPath = exeDir + (kSmwOnly ? L"\\smw_port.ini" : L"\\smas_port.ini");
   saveDir = exeDir + L"\\saves";
   shotDir = exeDir + L"\\screenshots";
   CreateDirectoryW(saveDir.c_str(), nullptr);
@@ -191,9 +206,15 @@ bool App::init(HINSTANCE inst) {
     cfg.save(configPath);
   }
 
-  const bool haveRom = loadRom();
+  if (kSmwOnly) cfg.smwEnabled = 1;
+  const bool haveRom = !kSmwOnly && loadRom();  // (on its own: Super Mario World's alone, looked for below)
   if (haveRom) {
     logf("rom loaded: %s", narrow(romPath).c_str());
+  } else if (kSmwOnly) {
+    if (!loadSmwRom() && (test.on || test.runSeconds > 0 || at.on)) {
+      logf("Super Mario World ROM load failed");
+      return false;
+    }
   } else if (test.on || test.runSeconds > 0 || at.on) {
     logf("rom load failed");
     return false;
@@ -230,11 +251,15 @@ bool App::init(HINSTANCE inst) {
   achStore.load(exeDir + L"\\achievements.ini");
   launcher.setVersion(kAppVersion);
   launcher.setAllStarsOnly(cfg.launcherAllStars);
-  launcher.selectGame(Launcher::cardGame(cfg.lastGame));
-  playing = Launcher::cardGame(cfg.lastGame);
+  playing = kSmwOnly ? GameId::SMW : Launcher::cardGame(cfg.lastGame);
+  launcher.selectGame(playing);
   if (haveRom) romReady();  // (the console was just switched on)
   applyConfig();
   applyDisplayMode();
+  // (shown now: black until the launcher's first frame, which loads its
+  // pictures first; nothing drawn, the window showed white meanwhile)
+  video.clear();
+  video.present(0);
   if (test.on || at.on) {
     RECT r{0, 0, test.w, test.h};
     AdjustWindowRectEx(&r, WS_OVERLAPPEDWINDOW, FALSE, 0);
@@ -246,10 +271,14 @@ bool App::init(HINSTANCE inst) {
   if (test.runSeconds > 0) SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
   // The launcher first, unless a game was asked for (--game; test runs).
   inLauncher = !test.on && test.runSeconds <= 0;
-  if (inLauncher && haveRom && !startGame.empty()) {
-    static const wchar_t* kIds[Launcher::kCards + 1] = {L"smb1", L"smbll", L"smb2", L"smb3", L"allstars"};
-    for (int i = 0; i <= Launcher::kCards; i++)
-      if (_wcsicmp(startGame.c_str(), kIds[i]) == 0) launchGame(Launcher::cardGame(i));
+  if (inLauncher && !startGame.empty()) {
+    if (_wcsicmp(startGame.c_str(), L"smw") == 0) {
+      if (loadSmwRom()) launchGame(GameId::SMW);
+    } else if (haveRom) {
+      static const wchar_t* kIds[Launcher::kCards + 1] = {L"smb1", L"smbll", L"smb2", L"smb3", L"allstars"};
+      for (int i = 0; i <= Launcher::kCards; i++)
+        if (_wcsicmp(startGame.c_str(), kIds[i]) == 0) launchGame(Launcher::cardGame(i));
+    }
   }
   if (at.on) inLauncher = true;
   if (!test.on && !at.on && test.runSeconds <= 0 && !achStore.noticeShown) {
@@ -375,6 +404,12 @@ void App::run() {
       MonitorInfo m = monitorForWindow(monitors, hwnd);
       if (m.handle != mon.handle) video.refreshOutput();  // moved to another display
       mon = m;
+      // Exclusive fullscreen lost or refused while still focused (Print
+      // Screen's overlay takes the screen; the window keeps focus or gets it
+      // back before the overlay's gone): taken back.
+      if (focused && cfg.displayMode == DisplayMode::Exclusive && exclusiveTries < kExclusiveTries &&
+          !(video.exclusive() && video.fullscreenNow()))
+        pendingDisplayMode = true;
     }
 
     // How many game frames are due.
@@ -446,6 +481,18 @@ void App::run() {
         }
       }
       frames = std::min(frames, 5);  // (catching up: slow waits need several frames a pass)
+      // Black frame insertion: the picture and the black in strict turns, a
+      // pass each (each pass waits for a refresh), the game frame on the
+      // first, as the Mickey & Donald collection does. From the counted
+      // refreshes the turns followed the count, which on a G-SYNC / FreeSync
+      // display with VSync on (the waits off the beat, game time from the
+      // clock) went 0, 1, 2 refreshes a pass: black twice, a picture held,
+      // the screen flashing (issue #20).
+      if (cfg.blackFrames && pacing.perFrame >= 2 && dt <= 0.25) {
+        pacing.bfiPhase = (pacing.bfiPhase + 1) % pacing.perFrame;
+        frames = pacing.bfiPhase == 0 ? 1 : 0;
+        pacing.vblanks = pacing.bfiPhase;  // (what blackFrame below reads)
+      }
     } else if (const int subs = hfrSubFrames(); subs > 1) {
       // High frame rate without VSync (G-SYNC / FreeSync): a pass per
       // in-between picture, the game frame on every subs-th (see hfrT).
@@ -817,18 +864,27 @@ void App::runTest() {
     }
     if (pg == "musicall") {
       // QA: render every named track of every collection and flag silent ones.
+      if (smwRomData.empty()) loadSmwRom();
+      syncSmwMusic();
       int silent = 0, total = 0;
       for (int b = 0; b < MusicPlayer::kBankCount; b++)
         for (const auto& t : MusicPlayer::tracks(b)) {
           int peak = 0;
           double rms = 0;
+          music.setUsePack(false);  // (the originals; then whether the pack has the song)
           music.testRender(b, t.id, 3.0, &peak, &rms);
+          music.setUsePack(true);
+          const bool inPack = music.testPack(b, t.id);
           total++;
           bool quiet = peak < 500;
           silent += quiet;
-          logf("track bank %d id %02X %-28s peak %5d rms %5.0f%s", b, t.id, t.name, peak, rms, quiet ? "  SILENT" : "");
+          logf("track bank %d id %02X %-28s peak %5d rms %5.0f%s%s", b, t.id, t.name, peak, rms, quiet ? "  SILENT" : "",
+               inPack ? "  (in the music pack)" : "");
+          // (Super Mario World's that play once: how long, by the driver's own word)
+          if (b >= MusicPlayer::kBankSmwLevel && !t.loops)
+            logf("  ends after %.1f s", music.testEnd(b, t.id, 240.0));
         }
-      logf("musicall: %d tracks, %d silent", total, silent);
+      logf("musicall: %d tracks, %d silent; Super Mario World pack extras: %d", total, silent, music.packTracks());
     }
     menuAnim = 1.0f;
     for (int i = 0; i < 30; i++) music.update(1.0 / 60, true);

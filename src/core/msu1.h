@@ -30,6 +30,8 @@ public:
   bool playing() const { return playing_; }
   void setGain(float g) { gain_ = g; }  // (the player's volume for it, on top of the game's)
   int track() const { return trackNum_; }
+  uint64_t position() const { return pos_; }  // (the next sample of the track)
+  bool repeating() const { return repeat_; }
   // (save states: the track, where it is, the data file's place)
   std::vector<uint8_t> saveState() const;
   void loadState(const uint8_t* p, size_t n);

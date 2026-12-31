@@ -1083,6 +1083,10 @@ void Video::endUi() {
   if (canvas_) canvas_->end();
 }
 
+void Video::setVsync(bool on) {
+  if (s_ && s_->layer) s_->layer.displaySyncEnabled = on;
+}
+
 void Video::present() {
   if (!s_) return;
   s_->endPass();

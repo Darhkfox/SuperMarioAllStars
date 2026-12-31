@@ -3,6 +3,7 @@
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <map>
 #include <string>
 #include <vector>
 #include "core/snes.h"
@@ -11,8 +12,10 @@
 class Smb1Engine;
 class Smb2Engine;
 class Smb3Engine;
+class SmwEngine;
 
-enum class GameId { Boot = 0, Menu, SMB1, SMBLL, SMB2, SMB3 };
+// (SMW: Super Mario World, its own cartridge and console: see SmasGame::smw)
+enum class GameId { Boot = 0, Menu, SMB1, SMBLL, SMB2, SMB3, SMW };
 
 struct CheatDef {
   int id;          // bit index in the cheat mask
@@ -39,11 +42,19 @@ public:
   explicit SmasGame(Snes& snes);
   ~SmasGame();
   void install();
+  // The console runs Super Mario World (its own ROM, see isSmwRom): none of
+  // the All-Stars hooks, widescreen, cheats or level select; current() SMW.
+  bool smw() const { return smw_; }
+  static bool isSmwRom(const std::vector<uint8_t>& rom);  // (the header's title, unheadered ROM)
 
   // Snes::StateExt: widescreen state saved with save states (applied by
   // onStateLoaded, after the per-game state has been reset).
   std::vector<uint8_t> saveExt() const override;
   void loadExt(const uint8_t* data, size_t size) override;
+  bool acceptsExt(const uint8_t* data, size_t size) const override;
+  // (the last state refused for the other ROM: 1 saved with Super Mario
+  // World's player sprites patch, 0 without; -1 none)
+  int refusedVariant() const { return refusedVariant_; }
 
   void beforeFrame();
   void afterFrame();
@@ -70,9 +81,17 @@ public:
   static constexpr int kMaxSupportedExt = 112;
   bool hudAnchor = true;
   bool dimWrap = true;                  // SMB2: dim the margins of areas that wrap round
+  bool smwAuto43 = false;            // SMW: auto-scrolling levels kept to the 4:3 right edge (see SmwEngine::autoLimit_)
+  bool smwBubble = true;             // SMW co-op: bubbles (see SmwEngine::bubbleFrame)
+  bool smwBump = false;              // SMW co-op: the brothers meet (Brothers Collide, see SmwEngine::bumpFrame)
+  bool smwDouble = false;            // SMW co-op: Double Items (see SmwEngine::doubleFrame)
   bool enemyRange = true;               // extend enemy activity to the widescreen view
   Smb1Engine* smb1Engine() { return game_ == GameId::SMBLL ? smbll_.get() : smb1_.get(); }  // (testing)
   bool coop = false;
+  bool coopBubbles = true;  // co-op's Bubbles: one left behind floats to the other in a bubble (SMB1/LL, SMB3)
+  bool coopDouble = false;   // co-op's Double Items: a block's power-up twice (SMB1/LL: once the first is taken)
+  bool smb2Switch = false;   // SMB2's Switch Characters: L / R in play (see Smb2Engine::switchFrame)
+  bool coopCollide = false;  // co-op's Brothers Collide: bounce off each other's heads; SMB3: Y carries the other
   int coopPick = -1;  // a title screen's co-op choice (1 on, 0 off) for the app to keep; -1: none
 
   // ---- cheats
@@ -115,6 +134,7 @@ private:
   AchievementTracker ach_;
   Snes& snes_;
   GameId game_ = GameId::Boot;
+  bool smw_ = false;
   GameId lastGame_ = GameId::Boot;
   bool gameplay_ = false;
   bool menuDissolve_ = false;  // the game-select carousel appearing (see beforeFrame)
@@ -126,7 +146,12 @@ private:
   void titleDissolveMargins(uint32_t* frame);
   void paintTitleMargins(uint32_t* frame, bool keep);
   bool picture_ = false;       // a screen drawn as one 256 px picture is shown wide (see pictureRemap)
+  bool titleHills_ = false;    // (SMB3's title with its hills up: see titleTile)
   void pictureRemap(Ppu& ppu, int row);
+  int titleTile(Ppu& ppu, int layer, int c, int r, uint16_t* entry);
+  std::map<uint64_t, uint16_t> endNext_;  // (... (side << 32 | entry << 16 | the one on its other side) -> the commonest next)
+  bool cardHud_ = false;  // (SMB3's card game: this line is the status bar's, see pictureRemap)
+  uint16_t endBlank_ = 0;  // (SMB3's ending, a world's picture: its front layer's empty tile, see fetchWideTile)
   bool select_ = false;        // SMB2's character select is shown wide (see selectLattice)
   bool battle_ = false;        // SMB3's battle game: its screen round, the other side in the margins (dimmed)
   bool throne_ = false;        // SMB2's ending throne room: its edge tile columns repeated
@@ -139,7 +164,8 @@ private:
   bool latticeValid_ = false;  // its frame's edge tiles, taken as it appears
   uint16_t latticeL_[32] = {}, latticeR_[32] = {};
   bool card2_ = false;         // SMB2's card between levels is shown wide (see cardTile)
-  bool blackWide_ = false;     // SMB3's world map: as it is, black either side
+  int picBright_ = 15;         // the brightness the last picture was drawn at (see beginLine)
+  bool blackWide_ = false;     // SMB3's world map, SMB1's game over: as it is, black either side
   bool onMap_ = false;
   int cardTile(Ppu& ppu, int ty, int x, uint16_t* entry);
   struct CardPattern {         // its background tile and motifs, read off the card
@@ -156,9 +182,11 @@ private:
   std::unique_ptr<Smb1Engine> smb1_, smbll_;
   std::unique_ptr<Smb2Engine> smb2_;
   std::unique_ptr<Smb3Engine> smb3_;
+  std::unique_ptr<SmwEngine> smwE_;  // (Super Mario World's console: see smw.h)
 
 public:
   Smb3Engine* smb3() { return smb3_.get(); }
+  SmwEngine* smwEngine() { return smwE_.get(); }
   // A co-op turn with the other player's variables in (a frame the game
   // overran ends there): no save state or rewind snapshot now.
   bool coopMidTurn() const;
@@ -198,4 +226,5 @@ private:
   void applyPlayerPalette(Ppu& ppu);
   static bool execThunk(void* ctx, uint32_t pc);
   static void writeThunk(void* ctx, uint32_t adr, uint8_t v, uint32_t pc);
+  mutable int refusedVariant_ = -1;
 };

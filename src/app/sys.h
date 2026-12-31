@@ -16,6 +16,8 @@ FILE* openFile(const std::wstring& path, const char* mode);
 bool readFile(const std::wstring& path, std::vector<uint8_t>& out, size_t maxBytes = 64u << 20);
 bool readText(const std::wstring& path, std::string& out);
 bool fileExists(const std::wstring& path);
+// Renamed (or moved within the drive); false if `to` exists or it failed.
+bool moveFile(const std::wstring& from, const std::wstring& to);
 // When it was last written, local time (false if it doesn't exist).
 bool fileModified(const std::wstring& path, int* day, int* month, int* hour, int* minute);
 void makeDir(const std::wstring& path);

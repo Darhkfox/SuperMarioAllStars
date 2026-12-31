@@ -22,3 +22,17 @@ struct MsuPack {
 };
 // The pack's patch and tracks; false, with why, if something's missing.
 bool findMsuPack(const std::wstring& msuDir, const std::wstring& name, MsuPack& out, std::string* err);
+
+// The game a pack is for: 1 Super Mario All-Stars, 2 Super Mario World, 0 if
+// it can't be told. A BPS patch says its ROM's size; otherwise by the pack's
+// names (smw, sma), then by how far an IPS patch reaches.
+int msuPackGame(const std::wstring& msuDir, const std::wstring& name);
+
+// An MSU-1 patch laid over a ROM another patch has changed too. `plain`: the
+// ROM both were made for; `patched`: it with the MSU-1 patch; `rom`: it with
+// the other, which gets the MSU-1 patch's changes. Its changes to the game's
+// own code go in where the other left the game's; its added banks where they
+// are, or - the other's data there - in a free bank, the long jumps into it
+// from its own code following. False, with why, if they can't share the ROM.
+bool overlayRomPatch(const std::vector<uint8_t>& plain, const std::vector<uint8_t>& patched,
+                     std::vector<uint8_t>& rom, std::string* err);

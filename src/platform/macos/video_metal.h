@@ -47,6 +47,7 @@ public:
   void beginUi();
   void endUi();
   void present();
+  void setVsync(bool on);  // (the layer waits for the display)
   bool capture(std::vector<uint32_t>& out, int* w, int* h);
   // A slang shader preset in place of the built-in filters (empty: off);
   // false (and why) if it couldn't be loaded. See slang_metal.h.

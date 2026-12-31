@@ -3,8 +3,10 @@
 // chosen title's song block), so browsing music never disturbs the game.
 // See docs/re/sound.md.
 #pragma once
+#include <deque>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 #include "app/menu.h"
 #include "core/apu.h"
@@ -16,7 +18,14 @@ class SmasGame;
 
 class MusicPlayer {
 public:
-  enum Bank { kBankMenu = 0, kBankSmb1, kBankSmb2, kBankSmb3Level, kBankSmb3Map, kBankCount };
+  // (Super Mario World's: from its own ROM, there only when it's found; its
+  // sound driver loads one set of songs at a time - courses, the maps and
+  // title, the ending. kBankSmwPack: what its music pack has besides.)
+  enum Bank {
+    kBankMenu = 0, kBankSmb1, kBankSmb2, kBankSmb3Level, kBankSmb3Map,
+    kBankSmwLevel, kBankSmwMap, kBankSmwEnding, kBankSmwPack, kBankCount
+  };
+  static constexpr int kSmasBanks = kBankSmwLevel;  // (the All-Stars cartridge's: Sound Select's)
 
   void init(Snes* snes, SmasGame* game, Audio* audio);
   void shutdown();
@@ -36,7 +45,28 @@ public:
   void setMsu(const std::wstring& base, const std::string& name, float gain);
   void setMsuGain(float gain) {
     if (msu_) msu_->setGain(gain);
+    if (smwMsu_) smwMsu_->setGain(gain);
   }
+  // Super Mario World's ROM (null: not found), and its music pack: `levels`
+  // the game's levels by name and number (the pack's own track for a level:
+  // 74 + its number).
+  void setSmwRom(const std::vector<uint8_t>* rom);
+  void setSmwMsu(const std::wstring& base, const std::string& name, float gain,
+                 const std::vector<std::pair<std::string, int>>& levels);
+  void showBank(int bank);  // (the collection the page opens at)
+  // (QA: seconds until a song that plays once has ended, -1 if it hasn't by then)
+  double testEnd(int bank, uint8_t id, double maxSeconds);
+  void setUsePack(bool on) { usePack_ = on; }  // (QA: the player's Music choice)
+  bool testPack(int bank, uint8_t id) {        // (QA: the pack has the song's track)
+    Audio* saved = audio_;
+    audio_ = nullptr;
+    playId(bank, id, -1);
+    const bool on = msuOn_;
+    stop();
+    audio_ = saved;
+    return on;
+  }
+  int packTracks() const { return (int)smwPack_.size(); }
 
   struct Track {
     uint8_t id;
@@ -66,6 +96,16 @@ private:
   std::vector<int16_t> buf_;
   std::unique_ptr<Msu1> msu_;  // (the player's own chip: the game's is left alone)
   std::string msuName_;
+  const std::vector<uint8_t>* smwRom_ = nullptr;
+  std::unique_ptr<Msu1> smwMsu_;  // (Super Mario World's pack)
+  std::string smwMsuName_;
+  Msu1* chip_ = nullptr;          // (the one the song playing is from)
+  std::vector<Track> smwPack_;    // (kBankSmwPack's tracks: the id the pack's track number)
+  std::deque<std::string> smwPackNames_;
+  bool bankShown(int bank) const;
+  const std::vector<Track>& listOf(int bank) const;
+  Msu1* chipFor(int bank) const { return bank >= kBankSmwLevel ? smwMsu_.get() : msu_.get(); }
+  const std::string& chipName(int bank) const { return bank >= kBankSmwLevel ? smwMsuName_ : msuName_; }
   bool msuOn_ = false;    // the song playing is the pack's
   bool usePack_ = true;   // the player's Music choice: the pack's songs or the originals
   // pending SFX port pulses

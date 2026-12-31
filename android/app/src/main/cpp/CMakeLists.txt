@@ -33,6 +33,8 @@ add_library(main SHARED
   ${SRC}/game/smb2.cpp
   ${SRC}/game/smb3.cpp
   ${SRC}/game/smb3coop.cpp
+  ${SRC}/game/smw.cpp
+  ${SRC}/game/smwcoop.cpp
   ${SRC}/game/achievements.cpp
   ${SRC}/game/palette.cpp
   ${SRC}/app/app.cpp

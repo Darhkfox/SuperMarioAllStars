@@ -1,5 +1,5 @@
 SUPER MARIO ALL-STARS - PC, STEAM DECK, MAC & ANDROID PORT
-Version 1.1.1
+Version 1.2
 
 A native Windows, Linux (Steam Deck), macOS and Android version of Super Mario
 All-Stars (SNES), with true widescreen, simultaneous two-player co-op, a
@@ -7,7 +7,26 @@ launcher, save states, rewind, achievements, cheats, level select, a sound test
 and a music player.
 
 The four games: Super Mario Bros., Super Mario Bros.: The Lost Levels,
-Super Mario Bros. 2 and Super Mario Bros. 3.
+Super Mario Bros. 2 and Super Mario Bros. 3 - and now Super Mario World too,
+from its own ROM (see SUPER MARIO WORLD below).
+
+New in 1.2:
+  - Super Mario World: in widescreen, with two-player co-op, achievements,
+    level select, cheats, the Music Player and MSU-1 music packs. It needs
+    its own ROM; Options > Launcher > Super Mario World turns it on or off.
+  - Co-op options for every game (Options > Multiplayer): Bubbles (a brother
+    left behind, or back after losing a life, floats to the other in a
+    bubble), Brothers Collide (bounce off each other's heads; in SMB3 and
+    Super Mario World pick each other up and throw) and Double Items (a
+    block's power-up comes out twice, one for each brother).
+  - SMB1 co-op: Luigi has his own sprites.
+  - Save states: each game has its own 9 slots (old ones are sorted into the
+    game they were saved in).
+  - SMB3 widescreen: the N-Spade card game and the whole ending.
+  - Many widescreen, co-op and other fixes (several from player reports and
+    GitHub issues #18, #20, #30, #43), including the "All the King's Wands"
+    achievement, Print Screen in exclusive fullscreen and a white box at
+    startup.
 
 New in 1.1.1:
   - Update notifications: the launcher shows a badge when a newer version
@@ -40,6 +59,10 @@ Without it no game will start. Other versions/dumps of All-Stars also run (the
 launcher shows their file name in amber), but widescreen, cheats and the level
 select are tuned for the USA version.
 
+Super Mario World is optional and needs its own ROM:
+
+    Super Mario World (USA).sfc          (CRC32 B19ED489, 512 KB)
+
 This is an unofficial fan project. It is not affiliated with, endorsed by or
 connected to Nintendo. Super Mario and all related names are trademarks of
 Nintendo. Please do not ask for, or share, ROM files.
@@ -61,13 +84,17 @@ The ROM's location is remembered. If it isn't found, the launcher says
 "ROM not found" - copy the ROM in while the launcher is open and it is picked
 up within a second.
 
+Super Mario World: put "Super Mario World (USA).sfc" in the same place. If it
+is there at the first start, its card is added to the launcher; otherwise turn
+it on later under Options > Launcher > Super Mario World.
+
 Optional shortcuts: start a game directly with
-    SuperMarioAllStars.exe --game smb1      (or smbll, smb2, smb3, allstars)
+    SuperMarioAllStars.exe --game smb1      (or smbll, smb2, smb3, allstars, smw)
 
 Files the game creates next to the exe:
     smas_port.ini        your settings (delete it to reset all settings)
     achievements.ini     your achievements
-    saves\               battery saves (smas.srm) and save states
+    saves\               battery saves (smas.srm, smw.srm) and save states
     screenshots\         screenshots (F12)
 
 
@@ -84,6 +111,8 @@ Requirements: Android 6.0 or later, 64-bit phone or tablet.
    app, so you only do this once.
    (Or copy the ROM with a computer into
     Android/data/com.darhkfox.allstars/files, or a "roms" folder there.)
+   Super Mario World: pick "Super Mario World (USA).sfc" together with it in
+   the file picker, or copy it into the same folder with a computer.
 
 Saves, states and settings are kept in the app's own storage. Screenshots go to
 Android/data/com.darhkfox.allstars/files/screenshots. Leaving the app saves your
@@ -103,6 +132,9 @@ drivers (any recent Mesa or NVIDIA driver; SteamOS has them).
    "Super Mario All-Stars (USA).sfc" in the file dialog; it is copied in, so
    you only do this once. (Or drop the file on the window, or put it in a
    "roms" folder beside the AppImage.)
+   Super Mario World: choose "Super Mario World (USA).sfc" together with it in
+   the file dialog, or turn it on later under Options > Launcher > Super Mario
+   World, which asks for the file.
 
 Steam Deck: do step 1 and 2 in Desktop Mode, then add the AppImage to Steam
 (Add a Non-Steam Game) to play it in Gaming Mode. The Deck's controls work as
@@ -131,6 +163,9 @@ Requirements: macOS 11 Big Sur or later, on an Apple silicon or Intel Mac.
    "Super Mario All-Stars (USA).sfc"; it is copied in, so you only do this
    once. (Or drop the file on the window, or put it in a "roms" folder beside
    the app.)
+   Super Mario World: choose "Super Mario World (USA).sfc" together with it, or
+   turn it on later under Options > Launcher > Super Mario World, which asks
+   for the file.
 
 Option+Return or Ctrl+Cmd+F switches between windowed and fullscreen. Saves,
 states and settings are kept in ~/Library/Application Support/
@@ -174,7 +209,32 @@ closes the menu.
 
 
 =====================================================================
- TWO-PLAYER CO-OP (Super Mario Bros., The Lost Levels, Super Mario Bros. 3)
+ SUPER MARIO WORLD
+=====================================================================
+
+With its ROM in place (see above), Super Mario World has its own card in the
+launcher. Options > Launcher > Super Mario World turns it on or off; off, it is
+left out of the launcher, achievements and options, and its ROM isn't looked
+for.
+
+  - Widescreen: levels, the world map and most rooms fill the screen. Options
+    > Gameplay > 4:3 Autoscroll keeps the player to the original screen's
+    right edge in levels that scroll by themselves (the timed hazards meet him
+    where they were made to); off by default.
+  - Two-player co-op: Mario and Luigi at once (see TWO-PLAYER CO-OP).
+  - All-Stars Luigi (Options > Gameplay): Luigi with his own sprites from
+    Super Mario All-Stars + Super Mario World instead of a green Mario. Needs
+    the "Super Mario World Separated Player Sprites" patch (SMW Central, the
+    "Fixed Yoshi arms" version) in a "patches" folder next to the exe; it is
+    applied as the game starts and your ROM file is never changed.
+  - 27 achievements, level select, cheats, the Music Player (its songs and a
+    music pack's) and MSU-1 music packs of its own (see CUSTOM SOUNDTRACKS).
+  - Its battery save is saves\smw.srm; its save states smw_state1-9.sst.
+
+
+=====================================================================
+ TWO-PLAYER CO-OP (Super Mario Bros., The Lost Levels, Super Mario Bros. 3,
+ Super Mario World)
 =====================================================================
 
 Mario and Luigi play at the same time. Two ways to start:
@@ -205,13 +265,26 @@ How it plays:
     co-op is on, so busy scenes don't slow down. One-player games keep the
     original console timing exactly.
   - Save states and rewind keep both players.
+  - Super Mario World: Luigi is player 2 as in the original 2-player game,
+    but both play at once; each can ride his own Yoshi.
+
+Co-op options (Options > Multiplayer), for every co-op game:
+  - Bubbles (on by default): a brother left behind, or coming back after
+    losing a life, floats after the other in a bubble. Press B or A to pop
+    it, or have your brother touch it. L or R puts yourself in a bubble.
+  - Brothers Collide (off by default): landing on your brother's head
+    bounces you off it. In SMB3 and Super Mario World, Y picks him up: throw
+    him, or let go; he jumps to wriggle free.
+  - Double Items (off by default): a block's power-up comes out a second
+    time once the first is taken, one for each brother (Super Mario World:
+    also 1-ups and Yoshi eggs, two Yoshis at most).
 
 
 =====================================================================
  WIDESCREEN
 =====================================================================
 
-All four games can fill a 16:9, 16:10 or 21:9 screen with real game content,
+All the games can fill a 16:9, 16:10 or 21:9 screen with real game content,
 not stretched (Menu > Options > Display > Aspect Ratio; "Auto" fills your
 display). The status bars move to the screen edges.
 
@@ -227,10 +300,10 @@ shown centred, as they were designed as a single screen.
  MENU & OPTIONS (highlights)
 =====================================================================
 
-  Save states    9 slots (choose the slot in the menu); F5 saves to it, F8
-                 loads it. A state can be of any of the four games.
+  Save states    9 slots for each game (choose the slot in the menu); F5
+                 saves to it, F8 loads it.
   Rewind         hold Backspace / LT to go back about the last minute of play.
-  Level Select   any world and level of all four games.
+  Level Select   any world and level of every game.
   Cheats         per game (infinite lives, star power, invincibility, ...).
   Sound Select   the classic sound test.
   Music Player   named track lists for every game.
@@ -253,6 +326,7 @@ shown centred, as they were designed as a single screen.
                  outfits, Super Mario Bros. and The Lost Levels only).
   Launcher       "Launcher Shows": one Super Mario All-Stars card (default)
                  or The Four Games as separate cards.
+                 "Super Mario World": its card (see SUPER MARIO WORLD).
                  "Game Covers" shows your own cover pictures on the cards in
                  place of the live previews, and "Custom Background" your own
                  picture behind the launcher. None are included - add your
@@ -286,6 +360,11 @@ shown centred, as they were designed as a single screen.
   Gameplay       NES Brick Bounce: in Super Mario Bros. and The Lost Levels,
                  breaking a brick from below sends Mario back down as on the
                  NES (All-Stars lets him keep rising). Off by default.
+                 SMB2 Character Switch: in Super Mario Bros. 2, L and R change
+                 character in the middle of a level. Off by default; not
+                 available while achievements are on.
+                 Super Mario World: All-Stars Luigi and 4:3 Autoscroll.
+  Multiplayer    Two-Player Co-op, Bubbles, Brothers Collide, Double Items.
 
 
 =====================================================================
@@ -314,6 +393,10 @@ Put each pack in its own folder inside the "msu" folder:
       sma_msu1-2.pcm
       ...
 
+Super Mario World has packs of its own (a patch for Super Mario World (USA),
+tracks like smw_msu1-1.pcm); put them in the "msu" folder the same way. With
+Super Mario World on, the Audio page has a pack setting for each.
+
 Then choose it under Options > Audio > Music Pack (on the launcher, or in
 the game's menu). From the launcher it starts with the next game; in a game,
 Restart With This Pack starts the game again with it. The line under the option says
@@ -339,8 +422,8 @@ whether the pack was found and which patch it used.
  ACHIEVEMENTS
 =====================================================================
 
-82 achievements across the four games plus two for the whole collection
-(Menu > Achievements).
+80 achievements across the four games, 27 in Super Mario World and two for
+the whole collection (Menu > Achievements).
 
 Fair play: while achievements are on, cheats, level select, fast forward and
 rewind are switched off. Turn achievements off under Options to use them.
@@ -411,12 +494,16 @@ Super Mario All-Stars PC Port
   GitHub    github.com/Darhkfox
   X         x.com/ADH_Gaming
   Patreon   patreon.com/c/TeamRedTail
+  The macOS version is by peiikai (github.com/peiikai).
 
 Third-party components:
   SDL2 (Android, Linux and Mac builds) - Sam Lantinga and contributors, zlib licence.
   DejaVu Sans font (Linux build) - DejaVu fonts team, Bitstream Vera licence.
   Luckiest Guy font - Astigmatic, Apache License 2.0.
   stb_image (reading your cover pictures) - Sean Barrett, public domain / MIT.
+  Super Mario World Separated Player Sprites (optional, not included) -
+    Bensalot, DiscoTheBat and Smallhacker; Luigi's All-Stars sprites ripped
+    by Andyana Jonseph and Devazure (SMW Central).
   NES Brick Bounce - BMF54123's SMAS brick block fix (updated by Blittle
     McNilsen).
   librashader (Windows and Mac slang shaders) - Mozilla Public License 2.0
@@ -432,5 +519,5 @@ Third-party components:
     See shaders\README.txt and shaders\LICENSE-GPL-2.0.txt. Each shader file
     keeps its own copyright and licence notice.
 
-Super Mario All-Stars, Super Mario Bros. and all related characters and names
-are property of Nintendo. This project contains no Nintendo code or data.
+Super Mario All-Stars, Super Mario World, Super Mario Bros. and all related
+characters and names are property of Nintendo. This project contains no Nintendo code or data.

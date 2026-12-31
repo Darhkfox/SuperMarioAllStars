@@ -208,3 +208,120 @@ bool findMsuPack(const std::wstring& msuDir, const std::wstring& name, MsuPack& 
   }
   return true;
 }
+
+int msuPackGame(const std::wstring& msuDir, const std::wstring& name) {
+  MsuPack pk;
+  std::vector<uint8_t> p;
+  const bool found = findMsuPack(msuDir, name, pk, nullptr) && readFile(pk.patch, p, 16u << 20);
+  const bool bps = found && p.size() >= 8 && std::equal(p.begin(), p.begin() + 4, "BPS1");
+  if (bps) {
+    // (its source ROM's size: the first number)
+    uint64_t v = 0, shift = 1;
+    for (size_t at = 4; at < p.size() && at < 14; at++) {
+      v += (uint64_t)(p[at] & 0x7f) * shift;
+      if (p[at] & 0x80) break;
+      shift <<= 7;
+      v += shift;
+    }
+    if (v == 0x80000) return 2;
+    if (v >= 0x200000) return 1;
+  }
+  const std::wstring names = lower(name) + L" " + lower(pathName(pk.base));
+  if (names.find(L"smw") != std::wstring::npos || names.find(L"world") != std::wstring::npos) return 2;
+  if (names.find(L"sma") != std::wstring::npos || names.find(L"all") != std::wstring::npos) return 1;
+  if (found && !bps && p.size() >= 8 && std::equal(p.begin(), p.begin() + 5, "PATCH")) {
+    size_t at = 5, reach = 0;
+    while (at + 5 <= p.size() && !(p[at] == 'E' && p[at + 1] == 'O' && p[at + 2] == 'F')) {
+      const size_t off = (size_t)(p[at] << 16 | p[at + 1] << 8 | p[at + 2]);
+      size_t len = (size_t)(p[at + 3] << 8 | p[at + 4]);
+      at += 5;
+      if (len == 0) {
+        if (at + 3 > p.size()) break;
+        len = (size_t)(p[at] << 8 | p[at + 1]);
+        at += 3;
+      } else {
+        at += len;
+      }
+      reach = std::max(reach, off + len);
+    }
+    if (reach > 0x200000) return 1;
+    if (reach && reach <= 0x100000) return 2;
+  }
+  return 0;
+}
+
+bool overlayRomPatch(const std::vector<uint8_t>& plain, const std::vector<uint8_t>& patched,
+                     std::vector<uint8_t>& rom, std::string* err) {
+  auto fail = [&](const char* why) {
+    if (err) *err = why;
+    return false;
+  };
+  constexpr size_t kBank = 0x8000;
+  if (plain.size() < kBank || patched.size() < plain.size() || rom.size() < plain.size())
+    return fail("the patches don't fit the ROM");
+  std::vector<uint8_t> out = rom;
+  // (the game's own code: the header's checksum aside, which each sets for itself)
+  for (size_t i = 0; i < plain.size(); i++) {
+    if (patched[i] == plain[i] || (i >= 0x7fdc && i < 0x7fe0)) continue;
+    if (rom[i] != plain[i]) return fail("the two patches change the same code");
+    out[i] = patched[i];
+  }
+  auto empty = [&](const std::vector<uint8_t>& r, size_t bank) {
+    const size_t a = bank * kBank, b = std::min(r.size(), a + kBank);
+    if (a >= r.size()) return true;
+    if (r[a] != 0x00 && r[a] != 0xff) return false;
+    for (size_t i = a; i < b; i++)
+      if (r[i] != r[a]) return false;
+    return true;
+  };
+  // (its added banks: each where it is, or the first bank free in both)
+  const size_t first = (plain.size() + kBank - 1) / kBank, last = (patched.size() + kBank - 1) / kBank;
+  std::vector<std::pair<size_t, size_t>> banks;  // (from, to)
+  for (size_t b = first; b < last; b++) {
+    if (empty(patched, b)) continue;
+    size_t to = b;
+    if (!empty(rom, b)) {
+      to = 0;
+      for (size_t c = first; c < 0x40 && !to; c++) {
+        bool taken = !empty(patched, c) || !empty(rom, c);
+        for (const auto& m : banks) taken = taken || m.second == c;
+        if (!taken) to = c;
+      }
+      if (!to) return fail("no room in the ROM for both patches");
+    }
+    banks.push_back({b, to});
+  }
+  auto place = [&](size_t i) {  // (where a byte of the patched ROM went)
+    if (i < plain.size()) return i;
+    for (const auto& m : banks)
+      if (i / kBank == m.first) return m.second * kBank + i % kBank;
+    return i;
+  };
+  for (const auto& m : banks) {
+    const size_t a = m.first * kBank, n = std::min(patched.size(), a + kBank) - a;
+    if (out.size() < (m.second + 1) * kBank) out.resize((m.second + 1) * kBank, 0);
+    std::copy(patched.begin() + a, patched.begin() + a + n, out.begin() + m.second * kBank);
+  }
+  // (a moved bank: the long jumps into it - JSL, JML - from the patch's own
+  // bytes follow it. Anything else that looks like a long address in it -
+  // data read from it - isn't followed: not moved then.)
+  for (const auto& m : banks) {
+    if (m.first == m.second) continue;
+    int jumps = 0;
+    for (size_t i = 0; i + 3 < patched.size(); i++) {
+      if ((patched[i + 3] & 0x7f) != m.first || patched[i + 2] < 0x80) continue;
+      const bool jump = patched[i] == 0x22 || patched[i] == 0x5c, data = (patched[i] & 0x0f) == 0x0f;
+      if (!jump && !data) continue;
+      bool own = i >= plain.size();
+      for (size_t k = 0; k < 4 && !own; k++) own = patched[i + k] != plain[i + k];
+      if (!own) continue;
+      if (i >= plain.size() && empty(patched, i / kBank)) continue;
+      if (data) return fail("the music pack's patch can't be moved out of the other's way");
+      out[place(i) + 3] = (uint8_t)(m.second | (patched[i + 3] & 0x80));
+      jumps++;
+    }
+    if (!jumps) return fail("the music pack's patch can't be moved out of the other's way");
+  }
+  rom.swap(out);
+  return true;
+}

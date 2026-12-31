@@ -234,8 +234,9 @@ bool Config::load(const std::wstring& path) {
   getb("display.black_frames", blackFrames);
   getb("display.high_frame_rate", highFrameRate);
   getb("display.pacing_log", pacingLog);
-  geti("launcher.last_game", lastGame, 0, 3);
+  geti("launcher.last_game", lastGame, 0, 5);  // (0-3 the games, 5 Super Mario World)
   getb("launcher.allstars_only", launcherAllStars);
+  geti("launcher.smw", smwEnabled, -1, 1);
   getb("launcher.covers", launcherCovers);
   getb("launcher.background", launcherBackground);
   getb("launcher.cover_fill", launcherCoverFill);
@@ -245,6 +246,16 @@ bool Config::load(const std::wstring& path) {
   geti("display.widescreen_enemies", widescreenEnemies, 0, 1);
   getb("game.coop", coop);
   getb("game.nes_brick_bounce", nesBrickBounce);
+  getb("game.smb2_switch", smb2Switch);
+  getb("game.smw_allstars_luigi", smwLuigi);
+  getb("game.smw_autoscroll_43", smwAutoscroll43);
+  // (the co-op options: one each for every game; the SMW test build kept its own, read if there)
+  getb("game.smw_brothers_collide", coopCollide);
+  getb("game.smw_bubbles", coopBubbles);
+  getb("game.smw_double_items", coopDouble);
+  getb("game.coop_bubbles", coopBubbles);
+  getb("game.coop_collide", coopCollide);
+  getb("game.coop_double", coopDouble);
   geti("graphics.filter", filter, 0, kFilterCount - 1);
   geti("graphics.scanlines", scanlines, 0, 100);
   geti("graphics.crt_curve", crtCurve, 0, 100);
@@ -265,6 +276,7 @@ bool Config::load(const std::wstring& path) {
   geti("audio.music_volume", musicVolume, 0, 100);
   geti("audio.sfx_volume", sfxVolume, 0, 100);
   if (kv.count("audio.msu_pack")) msuPack = widen(kv["audio.msu_pack"]);
+  if (kv.count("audio.smw_msu_pack")) smwMsuPack = widen(kv["audio.smw_msu_pack"]);
   geti("audio.msu_volume", msuVolume, 0, 100);
   geti("input.select_button", selectMode, 0, 1);
   getb("input.menu_confirm_right", confirmRight);
@@ -314,9 +326,16 @@ bool Config::save(const std::wstring& path) const {
   f << "[game]\n";
   f << "coop=" << coop << "\n";
   f << "nes_brick_bounce=" << nesBrickBounce << "\n";
+  f << "smb2_switch=" << smb2Switch << "\n";
+  f << "smw_allstars_luigi=" << smwLuigi << "\n";
+  f << "smw_autoscroll_43=" << smwAutoscroll43 << "\n";
+  f << "coop_bubbles=" << coopBubbles << "\n";
+  f << "coop_collide=" << coopCollide << "\n";
+  f << "coop_double=" << coopDouble << "\n";
   f << "[launcher]\n";
   f << "last_game=" << lastGame << "\n";
   f << "allstars_only=" << launcherAllStars << "\n";
+  if (smwEnabled >= 0) f << "smw=" << smwEnabled << "\n";
   f << "covers=" << launcherCovers << "\n";
   f << "background=" << launcherBackground << "\n";
   f << "cover_fill=" << launcherCoverFill << "\n";
@@ -343,6 +362,7 @@ bool Config::save(const std::wstring& path) const {
   f << "music_volume=" << musicVolume << "\n";
   f << "sfx_volume=" << sfxVolume << "\n";
   f << "msu_pack=" << narrow(msuPack) << "\n";
+  f << "smw_msu_pack=" << narrow(smwMsuPack) << "\n";
   f << "msu_volume=" << msuVolume << "\n";
   f << "[updates]\n";
   f << "check=" << checkUpdates << "\n";

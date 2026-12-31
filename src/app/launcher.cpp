@@ -19,12 +19,13 @@ struct CardInfo {
   const char* year;
   int players;
 };
-const CardInfo kCardInfo[Launcher::kCards + 1] = {
+const CardInfo kCardInfo[Launcher::kSlots] = {
     {GameId::SMB1, "Super Mario Bros.", "Starring Mario & Luigi", "1985", 2},
     {GameId::SMBLL, "The Lost Levels", "For Super Players", "1986", 1},
     {GameId::SMB2, "Super Mario Bros. 2", "Starring Mario, Luigi, Toad & Peach", "1988", 1},
     {GameId::SMB3, "Super Mario Bros. 3", "Starring Mario & Luigi", "1988", 2},
     {GameId::Menu, "Super Mario All-Stars", "Four Super Mario classics on one cartridge", "1993", 2},
+    {GameId::SMW, "Super Mario World", "Starring Mario, Luigi & Yoshi", "1990", 2},
 };
 
 ColorF argb(uint32_t c) {
@@ -40,7 +41,7 @@ constexpr float kLine = 1.33f;  // Segoe UI line height per pixel of font size
 
 Launcher::~Launcher() { releaseGpu(); }
 
-GameId Launcher::cardGame(int i) { return kCardInfo[std::clamp(i, 0, (int)kCards)].game; }
+GameId Launcher::cardGame(int i) { return kCardInfo[std::clamp(i, 0, (int)kSlots - 1)].game; }
 
 ColorF Launcher::gameAccent(GameId g) {
   switch (g) {
@@ -48,6 +49,7 @@ ColorF Launcher::gameAccent(GameId g) {
     case GameId::SMBLL: return colorF(0.36f, 0.76f, 0.40f);  // Luigi green
     case GameId::SMB2: return colorF(0.66f, 0.52f, 0.95f);   // dream purple
     case GameId::SMB3: return colorF(0.96f, 0.62f, 0.20f);   // SMB3 orange
+    case GameId::SMW: return colorF(0.28f, 0.68f, 0.96f);    // SMW sky blue
     default: return colorF(0.91f, 0.72f, 0.29f);             // All-Stars gold
   }
 }
@@ -65,7 +67,14 @@ void Launcher::selectGame(GameId g) {
 // One card, the All-Stars cartridge as it is (its title and game select), or
 // the four games'. Previews start as their cards are first shown.
 void Launcher::setAllStarsOnly(bool on) {
-  std::vector<int> c = on ? std::vector<int>{kAllStars} : std::vector<int>{0, 1, 2, 3};
+  allStarsOnly_ = on;
+  updateCards();
+}
+
+void Launcher::updateCards() {
+  std::vector<int> c = allStarsOnly_ ? std::vector<int>{kAllStars} : std::vector<int>{0, 1, 2, 3};
+  if (kSmwOnly) c = {kSmw};  // (Super Mario World on its own: its card, found or not)
+  else if (smwRom_) c.push_back(kSmw);
   if (c == cards_) return;
   GameId was = cardGame(card());
   bool onButton = sel_ >= (int)cards_.size();
@@ -97,12 +106,12 @@ void Launcher::releaseGpu() {
 }
 
 const char* Launcher::artName(int card) {
-  static const char* const kNames[kCards + 1] = {"smb1", "lostlevels", "smb2", "smb3", "allstars"};
-  return card >= 0 && card <= kCards ? kNames[card] : "background";
+  static const char* const kNames[kSlots] = {"smb1", "lostlevels", "smb2", "smb3", "allstars", "smw"};
+  return card >= 0 && card < kSlots ? kNames[card] : "background";
 }
 
 void Launcher::freeArt() {
-  for (Art* a : {&cover_[0], &cover_[1], &cover_[2], &cover_[3], &cover_[4], &bgArt_}) {
+  for (Art* a : {&cover_[0], &cover_[1], &cover_[2], &cover_[3], &cover_[4], &cover_[5], &bgArt_}) {
     if (a->image && canvas_ && canvas_->epoch() == epoch_) canvas_->freeImage(a->image);
     *a = Art{};
   }
@@ -124,10 +133,10 @@ void Launcher::setArt(const std::wstring& dir, bool covers, bool background, boo
   useCovers_ = covers;
   useBg_ = background;
   if (covers)
-    for (int i = 0; i <= kCards; i++) readArt(cover_[i], artName(i));
+    for (int i = 0; i < kSlots; i++) readArt(cover_[i], artName(i));
   if (background) readArt(bgArt_, "background");
   // (a card that has a cover now: its preview stopped, its sound with it)
-  for (int i = 0; i <= kCards; i++)
+  for (int i = 0; i < kSlots; i++)
     if (hasCover(i)) {
       prev_[i].game.reset();
       prev_[i].snes.reset();
@@ -166,7 +175,9 @@ void Launcher::setRom(const std::vector<uint8_t>* rom, const std::string& fileNa
   exact_ = exact;
   rom_ = rom;
   sram_.assign(sram, sram + (rom ? sramSize : 0));
-  for (Preview& p : prev_) {
+  for (int i = 0; i < kSlots; i++) {
+    if (i == kSmw) continue;  // (its own ROM: see setSmwRom)
+    Preview& p = prev_[i];
     p.game.reset();
     p.snes.reset();
     p.ready = false;
@@ -175,28 +186,51 @@ void Launcher::setRom(const std::vector<uint8_t>* rom, const std::string& fileNa
   }
 }
 
+void Launcher::setSmwRom(const std::vector<uint8_t>* rom, const std::string& fileName, bool exact, const uint8_t* sram,
+                         size_t sramSize) {
+  smwRom_ = rom;
+  smwName_ = fileName;
+  smwExact_ = exact;
+  smwSram_.assign(sram, sram + (rom ? sramSize : 0));
+  Preview& p = prev_[kSmw];
+  p.game.reset();
+  p.snes.reset();
+  p.ready = false;
+  p.bootFrames = 0;
+  p.shown = 0;
+  if (soundCard_ == kSmw) soundCard_ = -1;
+  updateCards();
+}
+
 void Launcher::startPreview(int i) {
   Preview& p = prev_[i];
+  const std::vector<uint8_t>* rom = romFor(i);
+  if (!rom) return;
   p.snes = std::make_unique<Snes>();
-  if (!p.snes->loadRom(*rom_)) {
+  if (!p.snes->loadRom(*rom)) {
     p.snes.reset();
     return;
   }
   p.game = std::make_unique<SmasGame>(*p.snes);
   p.game->install();
   p.snes->reset(true);
-  std::memcpy(p.snes->sram, sram_.data(), std::min(sram_.size(), sizeof(p.snes->sram)));
+  const std::vector<uint8_t>& sram = i == kSmw ? smwSram_ : sram_;
+  std::memcpy(p.snes->sram, sram.data(), std::min(sram.size(), sizeof(p.snes->sram)));
   p.game->setWidescreen(0);
   p.game->hudAnchor = false;
   p.game->achievements().newRun(false);
-  // (the All-Stars card: the cartridge from power-on, its title and game select)
-  if (i != kAllStars) p.game->requestTitle(cardGame(i), true);
+  // (the All-Stars card: the cartridge from power-on, its title and game select;
+  // Super Mario World's: its own, the title and its demos)
+  if (i != kAllStars && i != kSmw) p.game->requestTitle(cardGame(i), true);
 }
 
 void Launcher::stepPreview(Preview& p) {
   for (int k = 0; k < 2; k++) p.snes->input[k] = 0;
-  p.snes->apu.dsp.musicGain = musicGain_;
-  p.snes->apu.dsp.sfxGain = sfxGain_;
+  // (Super Mario World's sound driver keeps its own channel bookkeeping: the
+  // music / effects split isn't known for it yet, so it's as made)
+  const bool split = !p.game->smw();
+  p.snes->apu.dsp.musicGain = split ? musicGain_ : 256;
+  p.snes->apu.dsp.sfxGain = split ? sfxGain_ : 256;
   p.game->beforeFrame();
   p.snes->runFrame();
   p.game->afterFrame();
@@ -214,7 +248,7 @@ void Launcher::runPreviews(int frames, bool sound, Audio& audio, double refreshH
     int i = cards_[(lastCard_ + k) % N];
     Preview& p = prev_[i];
     if (hasCover(i)) continue;  // (its cover instead)
-    if (!p.snes && rom_) startPreview(i);
+    if (!p.snes && romFor(i)) startPreview(i);
     if (!p.snes || p.ready) continue;
     // (Booting out of sight, nothing drawn: the Steam Deck, at 60 Hz and a
     // slower CPU, took half a minute to bring all the previews up, SMB3's,
@@ -223,7 +257,7 @@ void Launcher::runPreviews(int frames, bool sound, Audio& audio, double refreshH
     while (!p.ready && clock::now() - start < std::chrono::microseconds(6000)) {
       stepPreview(p);
       p.bootFrames++;
-      p.ready = i == kAllStars ? p.bootFrames > 30
+      p.ready = i == kAllStars || i == kSmw ? p.bootFrames > 30
                                : (!p.game->levelLoading() && p.game->current() == cardGame(i)) || p.bootFrames > 6000;
     }
     p.snes->ppu.skipRender = !p.ready;
@@ -241,7 +275,7 @@ void Launcher::runPreviews(int frames, bool sound, Audio& audio, double refreshH
   // within a share of the refresh's time. On a fast computer they keep up;
   // on a slow device they fall behind a little rather than the launcher.
   const int chosen = N > 0 ? cards_[(sel_ < N ? sel_ : lastCard_) % N] : -1;
-  int others[kCards + 1], nOthers = 0;
+  int others[kSlots], nOthers = 0;
   for (int i : cards_)
     if (i != chosen && prev_[i].snes && prev_[i].ready) others[nOthers++] = i;
   const int turn = frames > 0 && nOthers > 0 ? others[drawTurn_ % nOthers] : -1;
@@ -474,7 +508,7 @@ void Launcher::draw(Menu& menu, int w, int h) {
   // Title, in the title font and the Mario logo's way: each letter of "Super
   // Mario" a colour of its own in turn (red, yellow, green, blue), "All-Stars"
   // gold, every letter outlined dark over a drop shadow.
-  const std::wstring kTitle = L"SUPER MARIO ALL-STARS";
+  const std::wstring kTitle = kSmwOnly ? L"SUPER MARIO WORLD" : L"SUPER MARIO ALL-STARS";
   float ty0 = H * 0.035f;
   float tsize = fHuge * 0.8f;
   float tw = cv->measureTitle(kTitle, tsize);
@@ -507,7 +541,9 @@ void Launcher::draw(Menu& menu, int w, int h) {
     }
     ty0 += th;
   }
-#ifndef __ANDROID__
+#if defined(__APPLE__)
+  const char* kEdition = "Mac Edition";
+#elif !defined(__ANDROID__)
   const char* kEdition = "PC Edition";
 #else
   const char* kEdition = "Android Edition";
@@ -566,7 +602,7 @@ void Launcher::draw(Menu& menu, int w, int h) {
              argb(0xFF3A1D0E), kAlignCenter, kParaCenter);
     updateHit_ = r;
   }
-  text(W * 0.5f, ty0, std::string("Super Nintendo classics  \xE2\x80\xA2  ") + kEdition + "  \xE2\x80\xA2  v" + version_, fBody, false,
+  text(W * 0.5f, ty0, std::string(kSmwOnly ? "Super Nintendo classic  \xE2\x80\xA2  " : "Super Nintendo classics  \xE2\x80\xA2  ") + kEdition + "  \xE2\x80\xA2  v" + version_, fBody, false,
        argb(0xFF9AA4BA), 1);
   ty0 += lh(fBody);
 
@@ -592,8 +628,11 @@ void Launcher::draw(Menu& menu, int w, int h) {
   float titleFs = 1.0f;
   for (int k : cards_)
     titleFs = std::min(titleFs, cw * 0.9f / std::max(1.0f, measure(kCardInfo[k].title, fTitle, true)));
+  // (each card's ROM: Super Mario World's is its own; one size for all)
   const std::string romLine = (exact_ ? "\xE2\x9C\x93 " : "! ") + romName_;
-  const float romFs = std::min(1.0f, cw * 0.92f / std::max(1.0f, measure(romLine, fSmall, false)));
+  const std::string smwLine = (smwExact_ ? "\xE2\x9C\x93 " : "! ") + smwName_;
+  float romFs = std::min(1.0f, cw * 0.92f / std::max(1.0f, measure(romLine, fSmall, false)));
+  if (smwRom_) romFs = std::min(romFs, cw * 0.92f / std::max(1.0f, measure(smwLine, fSmall, false)));
   cardHits_.assign(N, RectF{});
   buttonHits_.assign(kButtons, RectF{});
   for (int i = 0; i < N; i++) {
@@ -618,7 +657,9 @@ void Launcher::draw(Menu& menu, int w, int h) {
     pr.right = pr.left + pw;
     pr.bottom = pr.top + pw / aspect;
     menu.fillRound(pr, rad * 0.5f, argb(0xFF0A0D14));
-    if (hasCover(cards_[i]) && haveRom_) {
+    const bool isSmw = cards_[i] == kSmw;
+    const bool cardRom = isSmw ? smwRom_ != nullptr : haveRom_;
+    if (hasCover(cards_[i]) && cardRom) {
       // The player's cover, filling its frame (what's beyond it trimmed, a
       // tall cover's mostly from the bottom: box art's logo is at the top),
       // or whole (the dark backdrop either side); dimmed when not chosen.
@@ -670,6 +711,9 @@ void Launcher::draw(Menu& menu, int w, int h) {
 #ifdef _WIN32
       std::vector<std::string> lines = {"Place Super Mario All-Stars (USA).sfc", "in the game folder or a \"roms\" folder",
                                         "(CRC32 925637C7, 2048 KB; zipped is fine)."};
+#elif defined(__APPLE__)
+      std::vector<std::string> lines = {"Click here to choose your ROM, or drop", "Super Mario All-Stars (USA).sfc",
+                                        "on this window."};
 #elif !defined(__ANDROID__)
       std::vector<std::string> lines = {"Click here to choose your ROM, or put", "Super Mario All-Stars (USA).sfc in a",
                                         "\"roms\" folder beside the game."};
@@ -677,6 +721,9 @@ void Launcher::draw(Menu& menu, int w, int h) {
       std::vector<std::string> lines = {"Tap here to choose your", "Super Mario All-Stars (USA) ROM",
                                         "(.sfc or .smc, 2048 KB)."};
 #endif
+      // (Super Mario World on its own: its card shows what it needs)
+      if (isSmw) lines = {"Place Super Mario World (USA).sfc", "in the game folder or a \"roms\" folder",
+                          "(CRC32 B19ED489, 512 KB)."};
       float bw = 1.0f;
       for (const auto& l : lines) bw = std::max(bw, measure(l, fSmall, false));
       float hs = std::min(1.0f, pw * 0.9f / std::max(1.0f, measure(head, fTitle, true)));
@@ -702,7 +749,10 @@ void Launcher::draw(Menu& menu, int w, int h) {
     std::string meta = std::string(ci.year) + "  \xE2\x80\xA2  " + (ci.players > 1 ? "1-2 Players" : "1 Player");
     text(cx, ty, meta, fSmall, false, ci.players > 1 ? lerp(c, colorF(1, 1, 1), 0.3f) : argb(0xFF7C8598), 1);
     ty += lh(fSmall) * 1.1f;
-    if (haveRom_) text(cx, ty, romLine, fSmall, false, exact_ ? argb(0xFF6FCF8A) : argb(0xFFF0B060), 1, romFs);
+    if (cardRom) {
+      const bool ex = isSmw ? smwExact_ : exact_;
+      text(cx, ty, isSmw ? smwLine : romLine, fSmall, false, ex ? argb(0xFF6FCF8A) : argb(0xFFF0B060), 1, romFs);
+    }
     menu.outlineRound(r, rad, std::max(1.5f, H / 400.0f) * (0.5f + an),
                       withA(an > 0.01f ? c : argb(0xFF2A3040), 0.6f + 0.4f * an));
   }

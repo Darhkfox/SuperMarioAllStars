@@ -91,9 +91,37 @@ const std::vector<AchievementDef> kDefs = {
     {"smb3_music", GameId::SMB3, "Lullaby", "Use a Music Box on the map."},
     {"smb3_rock", GameId::SMB3, "Rock Breaker", "Smash a rock on the map with a Hammer."},
     {"smb3_enemies", GameId::SMB3, "Koopa Krusher", "Defeat 100 enemies.", false, 100},
+    // Super Mario World (its own ROM)
+    {"smw_koopaling", GameId::SMW, "Castle Crumbles", "Defeat a Koopaling and topple its castle."},
+    {"smw_koopalings", GameId::SMW, "Seven Castles", "Defeat all seven Koopalings.", false, 7, true},
+    {"smw_bowser", GameId::SMW, "Dinosaur Land Saved", "Defeat Bowser and rescue the Princess."},
+    {"smw_palaces", GameId::SMW, "Switched On", "Press the big switch in all four Switch Palaces.", false, 4, true},
+    {"smw_starworld", GameId::SMW, "Star Road", "Travel the Star Road to Star World."},
+    {"smw_special", GameId::SMW, "Gnarly!", "Reach the Special Zone."},
+    {"smw_specials", GameId::SMW, "Totally Tubular", "Clear all eight Special Zone levels.", false, 8, true},
+    {"smw_exits", GameId::SMW, "Every Exit", "Find all 96 exits in one save file.", false, 96},
+    {"smw_ghost", GameId::SMW, "Haunted Hallways", "Find the way out of a Ghost House."},
+    {"smw_fortress", GameId::SMW, "Reznor Wrecker", "Clear a fortress by defeating the Reznors."},
+    {"smw_keyhole", GameId::SMW, "Lock and Key", "Take a secret exit through a keyhole."},
+    {"smw_yoshi", GameId::SMW, "Saddle Up", "Hop on Yoshi's back."},
+    {"smw_yoshis", GameId::SMW, "Yoshi Rainbow", "Ride a green, a red, a yellow and a blue Yoshi.", false, 4, true},
+    {"smw_berries", GameId::SMW, "Berry Good", "Have Yoshi eat enough berries to lay an egg."},
+    {"smw_cape", GameId::SMW, "Sky High", "Soar through the sky with the cape."},
+    {"smw_balloon", GameId::SMW, "Full of Hot Air", "Float with a P-Balloon."},
+    {"smw_stomps", GameId::SMW, "Bounce House", "Bounce on eight enemies in a row, without landing, for a 1-Up."},
+    {"smw_star", GameId::SMW, "Superstar", "Defeat 5 enemies with one Starman."},
+    {"smw_spin", GameId::SMW, "Spin Doctor", "Defeat an enemy with a spin jump."},
+    {"smw_dragon", GameId::SMW, "Dragon Hunter", "Collect all five Dragon Coins in a level."},
+    {"smw_moon", GameId::SMW, "Over the Moon", "Collect a 3-Up Moon."},
+    {"smw_coins", GameId::SMW, "Bag of Gold", "Collect 100 coins for an extra life."},
+    {"smw_bonus", GameId::SMW, "Bonus Round", "Collect 100 bonus stars."},
+    {"smw_lives", GameId::SMW, "Ninety-Nine", "Have 99 lives."},
+    {"smw_luigi", GameId::SMW, "Luigi's Turn", "Clear a level as Luigi."},
+    {"smw_flawless", GameId::SMW, "Castle Unscathed", "Clear a castle without getting hurt."},
+    {"smw_enemies", GameId::SMW, "Dino Defender", "Defeat 100 enemies.", false, 100},
     // Across the collection
     {"smas_allstar", GameId::Boot, "All-Star", "Finish all four games.", false, 4},
-    {"smas_complete", GameId::Boot, "Completionist", "Unlock every other achievement."},
+    {"smas_complete", GameId::Boot, "Completionist", "Unlock every other achievement of the four All-Stars games."},
 };
 }  // namespace
 
@@ -160,6 +188,7 @@ void AchievementTracker::frame(const uint8_t* wram, GameId game) {
       case GameId::SMBLL: smb1(wram, true); break;
       case GameId::SMB2: smb2(wram); break;
       case GameId::SMB3: smb3(wram); break;
+      case GameId::SMW: smw(wram); break;
       default: break;
     }
   }
@@ -416,6 +445,14 @@ void AchievementTracker::smb3(const uint8_t* w) {
     }
     if (world == 7) unlock("smb3_dark");
   }
+  // A king restored: the world number steps on while still in his room (a
+  // level's tileset, 2, not the map). Seen frame to frame, so it counts even
+  // when a state was loaded in the airship (the map check above needs that
+  // world's map seen since the last load, reset or title).
+  if (w[0x070a] != 0 && w[0x070a] == p[0x070a] && w[0x0727] == p[0x0727] + 1 && p[0x0727] <= 6) {
+    unlock("smb3_wand");
+    mark("smb3_wands", p[0x0727]);
+  }
   if (level) {
     const uint8_t suit = w[0x00bb];
     if (suit == 4) unlock("smb3_frog");
@@ -483,5 +520,112 @@ void AchievementTracker::smb3(const uint8_t* w) {
   if (s_[sBowser] && w[0x0100] == 0x20 && w[0x070a] != 0) {
     unlock("smb3_bowser");
     s_[sBowser] = 0;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Super Mario World (its own ROM; the SMW community's RAM map, checked
+// against the game's code).
+//   $0100 game mode ($0E the map, $14 a level, $18 a castle's cutscene: set
+//   as the level ends, $00:CA20, with $13C6 the castle, 1-7, from the table
+//   at $00:C9A6; 8 Bowser's doors), $13BF translevel, $0DD5 how the level
+//   was left (1-3 an exit; set as the mode leaves $14, $00:C9FE), $0DB3
+//   player (1 Luigi), $1F11+player the map's submap (5 the Special Zone, 6
+//   Star World), $1F27-$1F2A switch palaces (green, yellow, blue, red; set
+//   as the switch is pressed, $00:EEB4), $1F2E exits found (one at a time,
+//   INC; a file loaded copies it in), $0DBE lives - 1, $0DBF coins (100 roll
+//   over, $00:8F28), $0F48+player bonus stars, $187A on Yoshi, $13C7 his
+//   colour (his palette, $01:EB8D: 4 yellow, 6 blue, 8 red, $A green), $18DA
+//   the egg he's to lay (berries eaten, $01:F125), $1697 enemies bounced on
+//   in a row (the 8th a 1-Up, $01:AB4E), $1422 Dragon Coins in the level
+//   ($00:F343), $13C5 the 3-Up Moon taken ($00:F31B), $1434 the keyhole's
+//   timer, $1891 the P-Balloon's, $1407 cape flight, $1490 the star's, $71
+//   the player's animation (1 hurt, 9 dying). Sprites 0-11: number $9E+X,
+//   status $14C8+X (8 normal, 9 stunned, $A kicked, $B carried; 2 knocked
+//   out, 3 squashed, 4 spin-jumped into smoke; a fireball turns one into a
+//   coin, number $21).
+void AchievementTracker::smw(const uint8_t* w) {
+  const uint8_t* p = prev_;
+  enum { sHurt, sStarKills, sYoshi };
+  const int mode = w[0x0100], pl = w[0x0db3] & 1;
+  const bool level = mode == 0x14 && p[0x0100] == 0x14;
+  // A level left by an exit (a goal, a keyhole, a boss, a ghost house's door)
+  if (p[0x0100] == 0x14 && mode != 0x14 && w[0x0dd5] >= 1 && w[0x0dd5] <= 3) {
+    static const uint8_t kGhost[] = {0x04, 0x13, 0x2b, 0x41, 0x21, 0x38};
+    static const uint8_t kFortress[] = {0x0b, 0x1f, 0x1b, 0x35};
+    static const uint8_t kSpecial[8] = {0x4e, 0x4f, 0x50, 0x51, 0x4c, 0x4b, 0x4a, 0x49};
+    const int tl = w[0x13bf];
+    if (pl == 1) unlock("smw_luigi");
+    for (uint8_t t : kGhost)
+      if (tl == t) unlock("smw_ghost");
+    for (uint8_t t : kFortress)
+      if (tl == t) unlock("smw_fortress");
+    for (int i = 0; i < 8; i++)
+      if (tl == kSpecial[i]) mark("smw_specials", i);
+  }
+  // A castle's cutscene (its Koopaling beaten) or the ending (Bowser)
+  if (mode == 0x18 && p[0x0100] != 0x18) {
+    const int c = w[0x13c6];
+    if (c >= 1 && c <= 7) {
+      unlock("smw_koopaling");
+      mark("smw_koopalings", c - 1);
+      if (!s_[sHurt]) unlock("smw_flawless");
+    }
+    if (c == 8) unlock("smw_bowser");
+  }
+  // Hurt (or a death) since the map: a castle's attempt starts unhurt.
+  if (w[0x71] != p[0x71] && (w[0x71] == 1 || w[0x71] == 9)) s_[sHurt] = 1;
+  if (mode == 0x0e) {
+    s_[sHurt] = 0;
+    const int sub = w[0x1f11 + pl];
+    if (sub == 6) unlock("smw_starworld");
+    if (sub == 5) unlock("smw_special");
+  }
+  if (w[0x1f2e] == p[0x1f2e] + 1 && w[0x1f2e] <= 96) progress("smw_exits", w[0x1f2e]);
+  if (!level) return;
+  for (int i = 0; i < 4; i++)
+    if (w[0x1f27 + i] && !p[0x1f27 + i]) mark("smw_palaces", i);
+  if (w[0x187a]) {
+    unlock("smw_yoshi");
+    // (his colour marked once a ride, or as it changes)
+    const int col = (w[0x13c7] & 0x0e) == 0x0a ? 0 : (w[0x13c7] & 0x0e) == 0x08 ? 1 : (w[0x13c7] & 0x0e) == 0x04 ? 2
+                    : (w[0x13c7] & 0x0e) == 0x06 ? 3 : -1;  // green, red, yellow, blue
+    if (col >= 0 && s_[sYoshi] != col + 1) mark("smw_yoshis", col);
+    s_[sYoshi] = col + 1;
+  } else {
+    s_[sYoshi] = 0;
+  }
+  if (w[0x18da] && !p[0x18da]) unlock("smw_berries");
+  if (w[0x1407]) unlock("smw_cape");
+  if (w[0x1891] && !p[0x1891]) unlock("smw_balloon");
+  if (w[0x1697] >= 8 && p[0x1697] < 8) unlock("smw_stomps");
+  if (w[0x1422] >= 5 && p[0x1422] < 5) unlock("smw_dragon");
+  if (w[0x13c5] && !p[0x13c5]) unlock("smw_moon");
+  if (w[0x1434] && !p[0x1434]) unlock("smw_keyhole");
+  if (p[0x0dbf] >= 90 && w[0x0dbf] < 10) unlock("smw_coins");
+  if (w[0x0f48 + pl] >= 100 && w[0x0f48 + pl] < 0x80) unlock("smw_bonus");
+  if (w[0x0dbe] >= 0x62 && w[0x0dbe] < 0x80) unlock("smw_lives");
+  // Enemies defeated: one about (status 8-$B) knocked out, squashed or
+  // spin-jumped (2-4), or turned into a coin by a fireball. Not the items,
+  // Yoshi and his eggs, springboards, P-switches, throw blocks, keys.
+  int n = 0, star = 0;
+  for (int k = 0; k < 12; k++) {
+    const uint8_t was = p[0x14c8 + k], st = w[0x14c8 + k], num = p[0x9e + k];
+    if (was < 8 || was > 0x0b) continue;
+    const bool item = num == 0x21 || num == 0x2c || num == 0x2d || num == 0x2f || num == 0x35 || num == 0x3e ||
+                      num == 0x53 || (num >= 0x74 && num <= 0x81);
+    if (item) continue;
+    const bool out = (st >= 2 && st <= 4 && w[0x9e + k] == num) || (st == 8 && w[0x9e + k] == 0x21);
+    if (!out) continue;
+    n++;
+    if (st == 4) unlock("smw_spin");
+    if (w[0x1490]) star++;
+  }
+  add("smw_enemies", n);
+  if (w[0x1490]) {
+    s_[sStarKills] += star;
+    if (s_[sStarKills] >= 5) unlock("smw_star");
+  } else {
+    s_[sStarKills] = 0;
   }
 }

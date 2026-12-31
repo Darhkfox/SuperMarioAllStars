@@ -70,6 +70,7 @@ struct Config {
   bool pacingLog = false;      // display.pacing_log: frame pacing to the log every 2 s (diagnosis)
   bool highFrameRate = false;  // in-between pictures on the refreshes between the game's frames (90 Hz+ displays)
   int lastGame = 0;            // the launcher's card chosen last
+  int smwEnabled = -1;            // Super Mario World in the launcher and menus: 1 on, 0 off, -1 not chosen yet (on if its ROM is found at the first start)
   bool launcherAllStars = true;   // the launcher shows one card: Super Mario All-Stars (its own game select)
   bool launcherCovers = false;    // the cards show the player's covers (covers folder) in place of live previews
   bool launcherBackground = false;  // the launcher's background is the player's picture (covers/background.png)
@@ -79,7 +80,13 @@ struct Config {
   int pillarbox = 1;           // 0 black, 1 blurred game, 2 dark frame
   int widescreenEnemies = 1;   // 1 = enemies active in full view
   bool coop = false;           // SMB1, LL, SMB3: two players at once, Luigi on controller 2
+  bool coopBubbles = true;     // co-op: one left behind (or back after a death, or asking: L / R) floats to the other in a bubble
+  bool coopDouble = false;     // co-op: a block's power-up comes out twice, one for each brother
+  bool coopCollide = false;    // co-op: the brothers bounce off each other's heads (SMB3: and carry each other)
   bool nesBrickBounce = false; // SMB1, LL: a brick broken from below sends Mario back down, as on the NES
+  bool smb2Switch = false;     // SMB2: L / R change the character in the middle of a level
+  bool smwLuigi = true;        // Super Mario World: Luigi's own sprites (the player sprites patch, patches folder)
+  bool smwAutoscroll43 = false;  // Super Mario World: auto-scrolling levels keep the player to the 4:3 right edge, margin dimmed (off: the whole width)
   // Graphics
   int filter = kFilterSharp;
   int scanlines = 45;          // 0-100
@@ -100,6 +107,7 @@ struct Config {
   int musicVolume = 100;       // the games' music, percent (0: off, the sound effects kept)
   int sfxVolume = 100;         // ... and their sound effects
   std::wstring msuPack;        // an MSU-1 music pack: its folder in the msu folder, or empty (see app/msupack.h)
+  std::wstring smwMsuPack;     // Super Mario World's (a pack's patch is for one ROM)
   int msuVolume = 100;         // its music's volume, percent
   int interpolation = 0;       // 0 = hardware gaussian
   // Input

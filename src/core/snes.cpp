@@ -25,6 +25,10 @@ bool Snes::loadRom(const std::vector<uint8_t>& data) {
   while (sz < rom.size()) sz <<= 1;
   rom.resize(sz, 0xff);
   romMask_ = sz - 1;
+  // (the header's save RAM size, $FFD8 in LoROM: 1 KB << n; none or more
+  // than the array holds, all of it)
+  const uint8_t sramCode = rom.size() >= 0x8000 ? rom[0x7fd8] : 0;
+  sramMask_ = sramCode >= 1 && sramCode <= 3 ? (uint16_t)((0x400u << sramCode) - 1) : 0x1fff;
   patchRom.assign(0x80000, 0xff);
   return true;
 }
@@ -288,7 +292,7 @@ uint8_t Snes::busRead(uint32_t adr) {
     if (b7 >= 0x60 && b7 < 0x70) return patchRom[((b7 - 0x60) << 15) | (a & 0x7fff)];
     return rom[(((size_t)b7 << 15) | (a & 0x7fff)) & romMask_];
   }
-  if (b7 >= 0x70 && b7 < 0x7e) return sram[a & 0x1fff];
+  if (b7 >= 0x70 && b7 < 0x7e) return sram[a & sramMask_];
   return rom[(((size_t)b7 << 15) | (a & 0x7fff)) & romMask_];
 }
 
@@ -312,8 +316,8 @@ void Snes::busWrite(uint32_t adr, uint8_t v) {
   }
   uint8_t b7 = bank & 0x7f;
   if (a < 0x8000 && b7 >= 0x70 && b7 < 0x7e) {
-    if (sram[a & 0x1fff] != v) sramDirty = true;
-    sram[a & 0x1fff] = v;
+    if (sram[a & sramMask_] != v) sramDirty = true;
+    sram[a & sramMask_] = v;
   }
 }
 
@@ -330,7 +334,7 @@ uint8_t Snes::peek(uint32_t adr) const {
     if (b7 >= 0x60 && b7 < 0x70) return patchRom[((b7 - 0x60) << 15) | (a & 0x7fff)];
     return rom[(((size_t)b7 << 15) | (a & 0x7fff)) & romMask_];
   }
-  if (b7 >= 0x70 && b7 < 0x7e) return sram[a & 0x1fff];
+  if (b7 >= 0x70 && b7 < 0x7e) return sram[a & sramMask_];
   return rom[(((size_t)b7 << 15) | (a & 0x7fff)) & romMask_];
 }
 
@@ -354,7 +358,7 @@ void Snes::poke(uint32_t adr, uint8_t v) {
     rom[(((size_t)b7 << 15) | (a & 0x7fff)) & romMask_] = v;
     return;
   }
-  if (b7 >= 0x70 && b7 < 0x7e) sram[a & 0x1fff] = v;
+  if (b7 >= 0x70 && b7 < 0x7e) sram[a & sramMask_] = v;
 }
 
 uint8_t Snes::readBBus(uint8_t a) {
@@ -771,6 +775,16 @@ std::vector<uint8_t> Snes::saveState() const {
   return out;
 }
 
+int Snes::stateWram(const std::vector<uint8_t>& data, uint32_t addr) {
+  // (the magic, the version, the CPU's registers, then work RAM: see saveState)
+  uint32_t magic = 0;
+  if (data.size() < 8 || addr >= sizeof(wram)) return -1;
+  std::memcpy(&magic, data.data(), 4);
+  const size_t at = 8 + sizeof(CpuRegs) + addr;
+  if (magic != kStateMagic || at >= data.size()) return -1;
+  return data[at];
+}
+
 bool Snes::loadState(const std::vector<uint8_t>& data) {
   // Sections are applied as they are read; if a later one is rejected, put
   // the machine back exactly as it was.
@@ -840,6 +854,7 @@ bool Snes::loadStateRaw(const std::vector<uint8_t>& data) {
     ext = r.p;
     r.p += extSize;
   }
+  if (stateExt && !stateExt->acceptsExt(ext, extSize)) return false;
   sanitizeState();
   if (stateExt) stateExt->loadExt(ext, extSize);
   frameDone_ = false;

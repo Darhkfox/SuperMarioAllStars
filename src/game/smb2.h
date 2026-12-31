@@ -5,6 +5,7 @@
 #include <map>
 #include <string>
 #include "core/snes.h"
+#include "game/earlyhold.h"
 #include "game/spawncatchup.h"
 
 class Smb2Engine {
@@ -72,6 +73,7 @@ public:
     kCheatFloat = 1 << 5,
   };
   void applyCheats(uint32_t flags);
+  bool switchChars = false;  // (option, Switch Characters: L / R in play, see switchFrame)
 
   // level select (world 0-6, level within world 0-2)
   bool atTitle() const;
@@ -92,6 +94,7 @@ public:
     latchInit_ = false;
     sweeping_ = swept_ = false;
     spawn_.reset();
+    early_.reset();
   }
   bool overridesInput() const { return warpStage_ != 0; }
   uint16_t inputOverride() const { return input_; }
@@ -104,6 +107,14 @@ public:
   void assumeNarrowState() { spawn_.inactive(); }
 
 private:
+  void switchFrame();
+  // Enemies the wide range has before the 4:3 game would keep to their start
+  // till then (see earlyhold.h).
+  EarlyHold early_;
+  struct EarlyObj;
+  void takeEarly(int slot);
+  void setCharacter(int c);
+  uint16_t padPrev_ = 0;  // (the pad last frame: new presses)
   Snes& snes_;
   int extL_ = 0, extR_ = 0;
   int ext_ = 0;  // requested margin per side (the view window may shift it)
@@ -182,6 +193,7 @@ private:
   bool active_ = false, sweeping_ = false, swept_ = false;
   bool wideRange_ = false;  // the widened spawn/despawn range patched in this frame
   bool selfH_[512] = {};    // tiles seen beside themselves in a row (see openVerticalTile)
+  bool selfRun_[512] = {};  // ... beside itself in a third of its pairs at least (an edge running along itself)
   int16_t beyondL_[512] = {}, beyondR_[512] = {};  // what is beside a tile each way, seen twice (or itself); -1
   int16_t surfaceOf_[512] = {};  // what tops a tile where it is a surface (seen twice); -1
   bool noneL_[512] = {}, noneR_[512] = {};  // nothing ever beside a tile that way

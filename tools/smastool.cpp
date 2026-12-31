@@ -1,5 +1,6 @@
 // Headless runner / debugger used during development and reverse engineering.
 // Usage: smastool <rom> <script-file | -c "cmd; cmd; ...">
+#include <iostream>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -18,7 +19,9 @@
 #include "game/smas.h"
 #include "game/smb1.h"
 #include "game/smb3.h"
+#include "game/smw.h"
 #include <map>
+#include <set>
 
 #include <map>
 static Snes* g_snes;
@@ -49,6 +52,21 @@ static uint16_t parseButtons(const std::string& s) {
   return v;
 }
 
+// forcelevel: Super Mario World's level number ($0E/$0F) replaced as the map
+// works it out ($05:D8B5, STA $0F), so entering any level from the map enters this one
+static int g_forceLevel = -1;
+static bool g_forceKeep = false;  // (forcelevel NNN keep: every time, a ghost house's door included)
+static void forceLevelFn(void*, uint32_t adr, uint8_t, uint32_t pc) {
+  if (g_forceLevel < 0 || pc != 0x05d8b5 || (adr & 0xffff) != 0x000f) return;
+  g_snes->wram[0x0e] = g_forceLevel & 0xff;
+  g_snes->wram[0x0f] = (g_forceLevel >> 8) & 1;
+  // (the store itself, STA $0F, may come after this call: A as well)
+  g_snes->cpu.r.a = (uint16_t)((g_snes->cpu.r.a & 0xff00) | ((g_forceLevel >> 8) & 1));
+  if (g_forceKeep) return;
+  g_forceLevel = -1;
+  g_snes->setWriteWatch(1, 0, nullptr, nullptr);
+}
+
 static void watchFn(void*, uint32_t adr, uint8_t v, uint32_t pc) {
   if (g_watchOut)
   {
@@ -57,6 +75,13 @@ static void watchFn(void*, uint32_t adr, uint8_t v, uint32_t pc) {
     for (int i = 1; i <= 12; i++) fprintf(g_watchOut, " %02X", g_snes->wram[(g_snes->cpu.r.sp + i) & 0x1fff]);
     fprintf(g_watchOut, "\n");
   }
+}
+
+// cov: the code reading chosen work RAM bytes, (pc, address) -> reads, kept across commands
+static std::set<uint32_t> g_covAdr;
+static std::map<std::pair<uint32_t, uint32_t>, uint32_t> g_cov;
+static void covFn(void*, uint32_t adr, uint8_t, uint32_t pc) {
+  if (g_covAdr.count(adr)) g_cov[{pc, adr}]++;
 }
 
 static void portFn(void*, int port, uint8_t v) {
@@ -288,9 +313,9 @@ static void execLine(const std::string& line) {
     printf("resumed from frame %d: %s (%zu bytes differ of %zu); SRAM kept: %s\n", from,
            same ? "identical to the first run" : "DIFFERS", diff, endState.size(), sramKept ? "yes" : "NO");
     s.input[0] = base;
-  } else if (cmd == "hold") {
-    std::string b;
-    ss >> b;
+  } else if (cmd == "hold") {  // (buttons joined by + or by spaces)
+    std::string b, t;
+    while (ss >> t) b += (b.empty() ? "" : "+") + t;
     s.input[0] = parseButtons(b);
   } else if (cmd == "press") {
     std::string b;
@@ -308,6 +333,47 @@ static void execLine(const std::string& line) {
     int e = 0;
     ss >> e;
     g_game->setWidescreen(e);
+  } else if (cmd == "stategame") {
+    // stategame PATH: which game a save state was saved in ($7FFF00: 2 SMB1, 4 LL, 6 SMB2, 8 SMB3; else the menu)
+    std::string path;
+    ss >> path;
+    std::vector<uint8_t> d;
+    FILE* f = fopen(path.c_str(), "rb");
+    if (f) {
+      int c;
+      while ((c = fgetc(f)) != EOF) d.push_back((uint8_t)c);
+      fclose(f);
+    }
+    printf("stategame %s %d\n", path.c_str(), Snes::stateWram(d, 0x1ff00));
+  } else if (cmd == "bgrows") {
+    // bgrows L R0 R1: BG layer L's tile map entries, rows R0..R1 (screen rows, from its scroll), the 32 visible columns
+    int l = 0, r0 = 0, r1 = 27;
+    ss >> l >> r0 >> r1;
+    const int c0 = s.ppu.bgHofs(l) >> 3, rr = s.ppu.bgVofs(l) >> 3;
+    for (int r = r0; r <= r1; r++) {
+      printf("%2d:", r);
+      for (int c = 0; c < 32; c++) printf(" %04X", s.ppu.tileEntry(l, c0 + c, rr + r));
+      printf("\n");
+    }
+  } else if (cmd == "bgmap") {
+    // bgmap L PATH: BG layer L's whole tile map (64x64 entries, as tileEntry wraps it) and its char base, binary
+    int l = 0;
+    std::string p;
+    ss >> l >> p;
+    FILE* f = fopen(p.c_str(), "wb");
+    uint16_t cb = s.ppu.bgCharBase(l);
+    fwrite(&cb, 2, 1, f);
+    for (int r = 0; r < 64; r++)
+      for (int c = 0; c < 64; c++) {
+        uint16_t e = s.ppu.tileEntry(l, c, r);
+        fwrite(&e, 2, 1, f);
+      }
+    fclose(f);
+  } else if (cmd == "hud") {
+    // hud 0|1: Re-anchor HUD (1, the default: out to the screen's edges; 0: left as the game puts it)
+    int on = 1;
+    ss >> on;
+    g_game->hudAnchor = on != 0;
   } else if (cmd == "hfr") {
     // hfr K: in-between pictures per frame (high frame rate; 1 = off)
     int k = 1;
@@ -342,7 +408,8 @@ static void execLine(const std::string& line) {
     ss >> v;
     g_game->setNesBrickBounce(v != 0);
   } else if (cmd == "msustat") {
-    printf("msu %s track=%d playing=%d\n", s.msu ? "on" : "off", s.msu ? s.msu->track() : -1, s.msu && s.msu->playing());
+    printf("msu %s track=%d playing=%d repeat=%d pos=%llu\n", s.msu ? "on" : "off", s.msu ? s.msu->track() : -1,
+           s.msu && s.msu->playing(), s.msu && s.msu->repeating(), s.msu ? (unsigned long long)s.msu->position() : 0ull);
   } else if (cmd == "skiprender") {
     // skiprender 0|1: no pixels drawn (as a launcher preview boots)
     int v = 1;
@@ -494,10 +561,20 @@ static void execLine(const std::string& line) {
       printf(" %02X", s.peek(adr + i));
     }
     printf("\n");
+  } else if (cmd == "fill") {
+    // fill ADDR LEN VAL: LEN bytes from ADDR set to VAL (hex; e.g. SMW's map level table, to enter any level)
+    std::string a, n, v;
+    ss >> a >> n >> v;
+    const uint32_t adr = strtoul(a.c_str(), 0, 16), len = strtoul(n.c_str(), 0, 16);
+    for (uint32_t i = 0; i < len; i++) s.poke(adr + i, (uint8_t)strtoul(v.c_str(), 0, 16));
   } else if (cmd == "poke") {
     std::string a, v;
     ss >> a >> v;
     s.poke(strtoul(a.c_str(), 0, 16), (uint8_t)strtoul(v.c_str(), 0, 16));
+  } else if (cmd == "hdma") {
+    printf("HDMAEN=%02X", s.hdmaEnabled());
+    for (int c = 0; c < 8; c++) printf(" ch%d->21%02X", c, s.dmaDest(c));
+    printf("\n");
   } else if (cmd == "regs") {
     const CpuRegs& r = s.cpu.r;
     printf("PC=%02X:%04X A=%04X X=%04X Y=%04X S=%04X D=%04X DB=%02X frame=%u\n", r.pb, r.pc, r.a, r.x, r.y,
@@ -543,21 +620,73 @@ static void execLine(const std::string& line) {
     }
     printf("\n");
   } else if (cmd == "warp") {
-    // warp GAME WORLD LEVEL [CHAR]  (GAME: 1=SMB1 2=LL 3=SMB2 4=SMB3; world/level 1-based; CHAR: SMB2's $008F)
+    // warp GAME WORLD LEVEL [CHAR]  (GAME: 1=SMB1 2=LL 3=SMB2 4=SMB3 5=SMW; world/level 1-based; CHAR: SMB2's $008F)
     int gm = 1, w = 1, l = 1, ch = -1;
     ss >> gm >> w >> l >> ch;
-    GameId ids[] = {GameId::SMB1, GameId::SMB1, GameId::SMBLL, GameId::SMB2, GameId::SMB3};
+    GameId ids[] = {GameId::SMB1, GameId::SMB1, GameId::SMBLL, GameId::SMB2, GameId::SMB3, GameId::SMW};
     std::string err;
-    if (!g_game->requestLevel(ids[std::clamp(gm, 1, 4)], w - 1, l - 1, &err, ch)) printf("warp failed: %s\n", err.c_str());
+    if (!g_game->requestLevel(ids[std::clamp(gm, 1, 5)], w - 1, l - 1, &err, ch)) printf("warp failed: %s\n", err.c_str());
+  } else if (cmd == "double") {
+    // double 0|1: co-op's Double Items option (SMB1 / The Lost Levels, SMB3, SMW)
+    int on = 1;
+    ss >> on;
+    g_game->coopDouble = g_game->smwDouble = on != 0;
+  } else if (cmd == "bump") {
+    // bump 0|1: co-op's Brothers Collide option (SMB1 / The Lost Levels, SMB3, SMW)
+    int on = 1;
+    ss >> on;
+    g_game->coopCollide = g_game->smwBump = on != 0;
+  } else if (cmd == "bubble") {
+    // bubble 0|1: co-op's Bubbles option (SMB1 / The Lost Levels, SMB3, SMW)
+    int on = 1;
+    ss >> on;
+    g_game->coopBubbles = g_game->smwBubble = on != 0;
+  } else if (cmd == "auto43") {
+    // auto43 0|1: Super Mario World's 4:3 Autoscroll option (1: auto-scrolling levels kept to the 4:3 right
+    // edge, margin dimmed; 0, the default: the whole width)
+    int on = 1;
+    ss >> on;
+    g_game->smwAuto43 = on != 0;
+  } else if (cmd == "smb2switch") {
+    // smb2switch 0|1: SMB2's Switch Characters option (L / R in play)
+    int on = 1;
+    ss >> on;
+    g_game->smb2Switch = on != 0;
   } else if (cmd == "coop") {
     int on = 1;
     ss >> on;
     g_game->coop = on != 0;
+  } else if (cmd == "s3fill") {
+    // s3fill [side]: SMB3's margin fill rows (0 the start, 1 the end) beside the end's first columns
+    int side = 0;
+    ss >> side;
+    if (Smb3Engine* e = g_game->smb3()) printf("%s", e->fillDebug(side).c_str());
+  } else if (cmd == "p2peek") {
+    // p2peek ADDR...: Luigi's copies of the player's variables (SMB1 / LL / SMB3 co-op)
+    std::string a2;
+    while (ss >> a2)
+      if (g_game->current() == GameId::SMB1 || g_game->current() == GameId::SMBLL)
+        printf("p2 %s=%02X\n", a2.c_str(), g_game->smb1Engine()->coopPeek((uint16_t)strtoul(a2.c_str(), 0, 16)));
+      else if (Smb3Engine* e = g_game->smb3()) printf("p2 %s=%02X\n", a2.c_str(), e->coopPeek((uint32_t)strtoul(a2.c_str(), 0, 16)) & 0xff);
+      else if (SmwEngine* e = g_game->smwEngine()) printf("p2 %s=%02X\n", a2.c_str(), e->coopPeek((uint16_t)strtoul(a2.c_str(), 0, 16)) & 0xff);
+  } else if (cmd == "smwdouble") {
+    // smwdouble 0|1: Double Items (as double)
+    int on = 1;
+    ss >> on;
+    g_game->coopDouble = g_game->smwDouble = on != 0;
   } else if (cmd == "p2poke") {
     std::string a2, v2;
     ss >> a2 >> v2;
     if (Smb1Engine* e = g_game->smb1Engine()) e->coopPoke((uint16_t)strtoul(a2.c_str(), 0, 16), (uint8_t)strtoul(v2.c_str(), 0, 16));
     if (Smb3Engine* e = g_game->smb3()) e->coopPoke((uint32_t)strtoul(a2.c_str(), 0, 16), (uint8_t)strtoul(v2.c_str(), 0, 16));
+    if (SmwEngine* e = g_game->smwEngine()) e->coopPoke((uint16_t)strtoul(a2.c_str(), 0, 16), (uint8_t)strtoul(v2.c_str(), 0, 16));
+  } else if (cmd == "p2yoshi") {
+    // p2yoshi COLOUR (hex, $15F6-style: 04 yellow, 06 blue, 08 red, 0A green; 0 none): SMW co-op's second
+    // brother's Yoshi, brought into the next area he starts
+    std::string c;
+    ss >> c;
+    const int v = (int)strtoul(c.c_str(), 0, 16);
+    if (SmwEngine* e = g_game->smwEngine()) e->coopYoshi(v != 0, (uint8_t)v);
   } else if (cmd == "winwrites") {
     // winwrites START END PATH FRAMES: WRAM writes made between reaching
     // START and reaching END (e.g. around one JSR), counted per address.
@@ -607,6 +736,9 @@ static void execLine(const std::string& line) {
     std::string v;
     ss >> v;
     g_game->achievements().newRun(v != "off");
+  } else if (cmd == "smwfill") {
+    // smwfill: Super Mario World's fill past the level's ends, each row (development)
+    if (SmwEngine* e = g_game->smwEngine()) printf("%s", e->fillDump().c_str());
   } else if (cmd == "verifywide") {
     for (int l = 0; l < 3; l++) printf("%s\n", g_game->verifyWide(l).c_str());
   } else if (cmd == "ext") {
@@ -636,6 +768,20 @@ static void execLine(const std::string& line) {
     std::string v;
     ss >> v;
     g_snes->ppu.debugLayers = (uint8_t)strtoul(v.c_str(), 0, 16);  // e.g. 02 = BG2 only
+  } else if (cmd == "forcelevel") {
+    // forcelevel NNN (hex): Super Mario World enters level NNN next time a level is entered from the map
+    // forcelevel NNN keep: every time (a ghost house's door goes back through it); forcelevel off
+    std::string v, keep;
+    ss >> v >> keep;
+    if (v == "off") {
+      g_forceLevel = -1;
+      g_forceKeep = false;
+      s.setWriteWatch(1, 0, nullptr, nullptr);
+    } else {
+      g_forceLevel = (int)strtoul(v.c_str(), 0, 16);
+      g_forceKeep = keep == "keep";
+      s.setWriteWatch(0x7e000f, 0x7e000f, forceLevelFn, nullptr);
+    }
   } else if (cmd == "enemies") {
     int e = 1;
     ss >> e;
@@ -645,9 +791,9 @@ static void execLine(const std::string& line) {
     ss >> hi >> lo;
     g_camHi = strtoul(hi.c_str(), 0, 16);
     g_camLo = strtoul(lo.c_str(), 0, 16);
-  } else if (cmd == "hold2") {
-    std::string b;
-    ss >> b;
+  } else if (cmd == "hold2") {  // (buttons joined by + or by spaces)
+    std::string b, t;
+    while (ss >> t) b += (b.empty() ? "" : "+") + t;
     s.input[1] = parseButtons(b);
   } else if (cmd == "oam") {
     // print visible OAM entries; sx = where the PPU draws it relative to the
@@ -695,6 +841,29 @@ static void execLine(const std::string& line) {
         if (++n > 200) break;
       }
     printf("\n");
+  } else if (cmd == "cov") {
+    // cov ADR[-ADR] ... : watch these bytes' reads from now on; cov off; covdump PATH
+    std::string t;
+    uint32_t lo = 0xffffffu, hi = 0;
+    while (ss >> t) {
+      if (t == "off") {
+        g_covAdr.clear();
+        break;
+      }
+      const size_t d = t.find('-');
+      uint32_t a = strtoul(t.substr(0, d).c_str(), 0, 16), b = d == std::string::npos ? a : strtoul(t.substr(d + 1).c_str(), 0, 16);
+      for (uint32_t x = a; x <= b; x++) g_covAdr.insert(x);
+    }
+    for (uint32_t x : g_covAdr) lo = std::min(lo, x), hi = std::max(hi, x);
+    if (g_covAdr.empty()) s.setReadWatch(1, 0, nullptr, nullptr);
+    else s.setReadWatch(lo, hi, covFn, nullptr);
+  } else if (cmd == "covdump") {
+    std::string p;
+    ss >> p;
+    if (FILE* f = fopen(p.c_str(), "a")) {
+      for (const auto& [k, n] : g_cov) fprintf(f, "%06X %06X %u\n", k.first, k.second, n);
+      fclose(f);
+    }
   } else if (cmd == "rwatch") {
     std::string lo, hi, p;
     int n = 1;
@@ -846,6 +1015,15 @@ int main(int argc, char** argv) {
     }
     for (auto& c : script)
       if (c == ';') c = '\n';
+  } else if (std::string(argv[2]) == "-i") {  // (live: commands from standard input as they come, "." after each one's output)
+    std::string l;
+    while (std::getline(std::cin, l)) {
+      if (!l.empty() && l.back() == '\r') l.pop_back();
+      execLine(l);
+      printf(".\n");
+      fflush(stdout);
+    }
+    return 0;
   } else {
     auto d = readFile(argv[2]);
     script.assign(d.begin(), d.end());

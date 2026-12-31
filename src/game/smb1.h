@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "core/snes.h"
+#include "game/earlyhold.h"
 
 class Smb1Engine {
 public:
@@ -52,10 +53,24 @@ public:
   // Row 0 of each frame: Luigi's sprites take his colours (see smb1coop.cpp).
   void coopLine(Ppu& ppu, int row);
   void coopPoke(uint16_t a, uint8_t v);  // (testing: one of Luigi's variables)
+  uint8_t coopPeek(uint16_t a) const { return p2Var(a); }
   bool coopMidTurn() const;               // (Luigi's variables in: see smb1coop.cpp)
   void coopCheats(uint32_t f);            // (the cheats for the other player too)
   void coopBringIdle();
-  void coopIdleSafe();
+  // Co-op's Bubbles option (see smb1coop.cpp, "Bubbles"): one left behind,
+  // back after losing a life, or asking (L / R) floats in a bubble to the
+  // other till he pops it (B / A, or the other's touch).
+  bool bubble = true;
+  // Co-op's Brothers Collide option (see smb1coop.cpp, "Brothers Collide"): one
+  // landing on the other's head bounces off.
+  bool collide = false;
+  // Co-op's Double Items option: a block's power-up comes out a second time once
+  // the first is collected (see smb1.cpp, kSigPowerUp).
+  bool doubleItems = false;
+  bool overScreen() const { return over_; }
+  void drawBubble(uint32_t* frame, int height, int bright) const;  // (the ring, into a finished picture)
+  bool bubbleOn() const { return bub_; }
+  std::string bubbleDebug() const;
   void coopP2OamClear();
   uint32_t coopLoop_ = 0;  // a castle loop's test (see coopInit)
   uint32_t coopMenu_[3] = {};  // the menus' first-controller reads (see coopInit)
@@ -120,6 +135,7 @@ private:
   bool bg2Source_ = false;
   int bg2Votes_ = 0;
   bool bg2Fresh_ = true;
+  int bg2End_ = 0;  // (LL: the panorama's own end in columns, short of the period: see checkBg2Source)
   int bg2Period_ = 0;  // panorama length in tile columns (see panoramaPeriod)
   int bg2Off_ = 0;     // panorama column shown at layer column 0 (whole pages)
   uint64_t bg2Streamed_ = 0;  // VRAM columns of hill columns streamed since last frame
@@ -132,6 +148,7 @@ private:
   int bg2CamStart_ = 0;
   uint32_t bg2Fits_[8] = {};  // page offsets each of the last 8 streamed columns fits
   bool bg2Looped_ = false;    // a castle maze loop set the offset (see trackParser): no more voting in the area
+  bool bg2LoopLoad_ = false;  // (a state loaded was taken after one: see loadExt)
   int bg2FitPos_ = 0;
   int panoramaPeriod() const;
   void checkBg2Source();
@@ -159,8 +176,17 @@ private:
   // its wall carried on over both margins (from roomRight_ on the right).
   bool padRoom_ = false;
   int roomRight_ = 0;
+  int fillerCol_ = -1;  // (past the end's wall, the area's filler: see frameStart)
+  int hollowCol_ = -1;  // (past the end's wall, a hollow behind it: see frameStart)
+  uint8_t hollowSrc_[13] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};  // (block row each row of the repeated wall is taken from)
+  bool lastRoom_ = false;  // (LL 8-4: Bowser's bridge and the princess's room, see frameStart)
+  int endRight_ = -1;  // (LL: past a scrolling bonus room's way out, the wall: see frameStart)
+  int scene_ = -1;      // (8-4, LL D-4: the first tile column of the princess's scene, see frameStart)
+  int roomWall_ = -1;   // (LL 8-4's two-pipe room: the wall past its right side, see frameStart)
+  int roomStone_ = -1;  // (... a single stone's column * 16 + row, for the wall's edge)
   bool openRoom_ = false;  // ... one that doesn't (the scenes before x-2's pipe): centred, its ground carried on
   int areaFrames_ = 0;       // frames of play since the area started (to 255)
+  int areaAge_ = 0;          // the same, but kept over a state's load (see placeLate)
   int areaLeft_ = 0;         // the area's left end: the camera when it started (see frameStart)
   bool loadedMidArea_ = true;  // a state was loaded (or reset): the area began further back
   bool areaLeftLoaded_ = false;  // ... and areaLeft_ came with it
@@ -168,7 +194,9 @@ private:
   uint32_t chkPOffscr_ = 0;  // ChkPOffscr: STA $00 after the player's GetXOffscreenBits
   uint32_t posForScroll_ = 0;  // STA $05 after STA Player_Pos_ForScroll (see kSigPosForScroll)
   uint32_t scrollAmt_ = 0;     // ScrollHandler's LDY Player_X_Scroll (see onExec)
+  uint32_t scrollSet_ = 0;     // ... its amount settled (TYA; STA ScrollAmount): see coopScrollRoom
   uint32_t boundBox_ = 0, boxTable_ = 0, collide_ = 0, enemyBoxOff_ = 0;  // see kSigBoundBox
+  uint32_t liftBoxOff_ = 0, liftSide_ = 0, liftLone_ = 0;  // see kSigLiftBoxOff, kSigLiftLone
   uint32_t fireballOff_ = 0;  // see kSigFireballOff
   uint32_t hammerThrow_ = 0, hammerGone_ = 0, hammerKeep_ = 0, hammerColl_ = 0;  // see kSigHammerThrow ..
   static constexpr int kBoxes = 32;
@@ -177,8 +205,11 @@ private:
   bool pipeFade_ = false;    // play just ended (pipe, death, level end): wide until the screen is black
   int fadeFrames_ = 0;
   bool card_ = false;        // the card between levels is up (see frameStart)
+  bool over_ = false;        // the game over screen is up (see frameStart)
+  bool pauseUp_ = false;     // paused as this frame began (see drawBubble)
   bool wasVictory_ = false;  // VictoryMode ($0770 = 2) last frame: Bowser beaten
   int victoryL_ = -1;        // the left margin, eased to the centre over it (-1: not in it)
+  int menuDx_ = 0;           // All-Stars' pause menu, moved to the display's middle by this much (0: not up)
   int titleL_ = -1;          // the title screen's left margin: centred at the start, eased (-1: not on it)
   bool enemyRange_ = false;  // the wide enemy range is patched in
   // The wide range spawns enemies past what the area parser has built, where
@@ -187,7 +218,15 @@ private:
   uint32_t enemyCall_ = 0, enemyRet_ = 0;  // JSR EnemiesAndLoopsCore in the enemy loop, and after it
   uint8_t preFlags_[10] = {};  // enemy flags before that call (to see spawns)
   uint16_t fresh_ = 0;         // slots holding a walker not yet released
+  // Enemies the wide range has before the 4:3 game would keep to their start
+  // till then (see earlyhold.h).
+  EarlyHold early_;
+  int groupCol_ = -1;  // (the enemies now made are a group, its data column this)
+  struct EarlyObj;
+  void takeEarly(int k);
+  void earlyTurn(int k, bool start);  // before its update, after it
   bool holdEnemy(int x);
+  void phaseLift(int k);  // a lift started late keeps its distance from its pair's other one (see smb1.cpp)
   void placeLate(int k);  // a late spawn in the visible margin starts beyond the view (see smb1.cpp)
   uint8_t solidFrom_[4] = {0xff, 0xff, 0xff, 0xff};  // CheckForSolidMTiles' table (see constructor)
   bool solidAt(int x, int y) const;
@@ -204,6 +243,29 @@ private:
   uint32_t drawSeq_ = 0, ref16Seq_ = 0, relSeq_ = 0;  // which reference came last
   uint32_t groupPlaced_ = 0;              // enemy group start set ($02/$03), see kSigGroup
   uint32_t springSlot_ = 0;               // the jumpspring's object slot chosen, see kSigSpring
+  uint32_t flagSet_ = 0, flagRts_ = 0;    // the flagpole's flag to slot 5, see kSigFlagObj
+  uint32_t powerUp_ = 0, powerGot_ = 0;   // a block's power-up set up / collected, see kSigPowerUp
+  uint32_t toadRow_ = 0;                  // 7-4's row of small Toads drawn (its RTS), see kSigToadRow
+  int toadTail_ = 255;                    // (frames they have run on since the game stopped them; 255: gone)
+  uint32_t toadHide_ = 0;                 // the castle Toad's off-screen sprites hidden, see kSigToadHide
+  uint32_t vineAt_ = 0;                   // the player put on a vine, see kSigVineX
+  int vineFrom_ = -1;                     // ... where he was
+  uint32_t vineFixed_ = 0;                // (testing: times his page wasn't the game's)
+  int secondKind_ = -1;                   // Double Items: the second's kind due (-1 none), see placeSecond
+  bool secondOut_ = false;                // ... the second is out (its collection makes no third)
+  uint8_t secondPage_ = 0, secondX_ = 0, secondY_ = 0;
+  uint32_t seconds_ = 0;
+  void placeSecond();
+  bool flagHeld_ = false;                 // ... held back while slot 5's object is in view
+  uint8_t flagX_ = 0, flagPage_ = 0, flagY_ = 0x30, flagSub_ = 0;
+  uint32_t flagRun_ = 0, flagOut_ = 0;    // ... its routine and the end of it, slot 5 lent to it in between
+  uint32_t flagAsk_ = 0;                  // ... the slide's question whether it's there, see kSigFlagAsk
+  uint8_t flagKept_[11] = {};             // ... what was there meanwhile
+  bool flagLent_ = false;
+  void lendFlag(bool in);
+  bool flagExec();
+  bool slot5InView() const;
+  void placeFlag();
   void rescueSpring();                    // a jumpspring left in slot 5 moves to a free enemy slot
   uint32_t bowserBig_[2] = {};            // Bowser's high-table stores that keep 16x16, see kSigBowserHi
   std::vector<uint32_t> edgeSpawnOps_;    // ADC #$20 operands of edge spawns, see kSigEdgeSpawn
@@ -226,12 +288,27 @@ private:
   int hudHofs_ = 0, hudVofs_ = 0;  // BG3 scroll of the status line (line 0)
   void clearShadow();
   bool colEntry(int wc, int row, uint16_t* e) const;  // a built BG1 column's tile (VRAM or shadow)
+  static constexpr uint16_t kSceneMark = 0x0a0d;
+  uint16_t sceneTile(int col, int row) const;
+  bool castleEdge(int wc, int row, uint16_t* e) const;  // (a castle floor's right border the streamed column lacks)
   // Left of where the area began (nothing built there) the margin repeats the
   // area's commonest 16-px column (its plain floor and ceiling): see makeFill.
   uint16_t fill_[2][32] = {};
+  uint16_t fillB_[2][32] = {};  // (the fill's odd metatile columns: a row of two-block stones, see makeFill)
   bool fillValid_ = false;
   bool fillWall_ = false;  // the fill is the wall the area opens with
   void makeFill();
+  // An area whose first column has the floor's end piece (the game's edge
+  // flag left over from the last area): the floor's plain block there and in
+  // the fill, see fixWallEnd. (Only where the area's start is known: not an
+  // older state's guess, the camera less 128 px.)
+  int wallEndWc_ = -1;
+  uint16_t wallEnd_[32] = {}, wallEndWas_[32] = {};
+  // (LL: a level's own end piece, the block's right half too)
+  uint16_t wallEndR_[32] = {}, wallEndWasR_[32] = {};
+  bool wallEndTwo_ = false;
+  bool wallEndChecked_ = false, areaStartKnown_ = false;
+  bool fixWallEnd();
   // ... and its metatiles per collision-map row, for objects that go there
   // (BlockBufferCollision's read of the map, see onExec).
   uint8_t fillMt_[13] = {};
@@ -269,6 +346,15 @@ private:
  private:
   void coopLoad(const uint8_t* p, size_t n);
   uint32_t coopFire_ = 0, coopFbCore_ = 0;  // after JSR ProcFireball_Bubble; FireballObjCore
+  uint32_t coopFirePre_ = 0;                // the JSR ProcFireball_Bubble itself (see coopExec)
+  // The two fireball slots ([Fireball_State] $33/$34), shared: whose each
+  // is (0 Mario, 1 Luigi, -1 not known), thrown when; the states before the
+  // game's step (see coopFirePre_)
+  int fbOwner_[2] = {-1, -1};
+  uint32_t fbTime_[2] = {};
+  uint8_t fbPre_[2] = {};
+  bool fbPreSet_ = false;
+  int fireSlot(int who) const;  // (a free slot for this brother's throw, or one to take over; -1 none)
   uint32_t coopWhirl_ = 0, coopWhirlRet_ = 0;  // ProcessWhirlpools' loop; after its JSR (see coopExec)
   uint32_t bubbleTimes_ = 0;  // BubbleTimerData (see coopBubble)
   uint8_t p2Bubble_ = 0;      // Luigi's [AirBubbleTimer]
@@ -303,6 +389,7 @@ private:
   uint8_t hamPre_[8] = {};
   void p2Timers();
   bool holdScroll(int x, int pad) const;
+  int coopScrollRoom() const;
   bool coopStands(bool p2) const;
   uint8_t stoodAt_[2][5] = {};  // where the game's player (0) / Luigi (1) last stood: $78 $219 $237 $BB $28
   bool stoodOk_[2] = {};
@@ -311,7 +398,6 @@ private:
   // waited 3 s at its right edge for a Luigi nobody plays, see holdScroll)
   uint32_t idle_[2] = {1u << 20, 1u << 20};
   uint32_t still_[2] = {1u << 20, 1u << 20};  // (the same, capped)
-  bool idleSafe_[2] = {};  // by controller: left standing, can't be hurt (see coopIdleSafe)
   uint32_t coopVicDraw_ = 0, coopEndStart_ = 0;
   bool start2_ = false, prevStart2_ = false;  // the victory scene's player drawing (see coopExec)
   int vicPhase_ = 0;
@@ -334,6 +420,7 @@ private:
   // The sound chip before a death's tune (lastApu_: each frame's while none is
   // queued or plays): the music goes on from there after it (apuSnap_).
   std::vector<uint8_t> lastApu_, apuSnap_;
+  std::vector<uint8_t> lastMsu_, msuSnap_;  // (an MSU-1 pack's chip with it: its death track ended in silence)
   uint8_t lastTrack_ = 0, musicTrack_ = 0;
   uint32_t luigiPoles_ = 0, p2Hurts_ = 0;  // (see coopLuigiPoles)
   uint32_t sceneFrame_ = 0;  // the last frame with a scene turn (the flag, the castle walk)
@@ -371,9 +458,58 @@ private:
   uint8_t p2Buttons_[3] = {}, buttonHold_[3] = {};  // Luigi's [A_B, Up_Down, Left_Right_Buttons] of his turn
   int p2Box_[3] = {}, boxHold_[3] = {};  // boxL_/boxR_/boxFrame_[0] of the player not in play
   bool p2Valid_ = false, p2Drawn_ = false, p2Shown_ = false;
+  // (Bubbles: the one kept aside in one; where, level X / screen Y; its frames;
+  // a death's wait before he's back in one; held at the edge, by role)
+  bool bub_ = false;
+  int bubX_ = 0, bubY_ = 0, bubT_ = 0, bubWait_ = 0, bubPin_[2] = {}, bubGroundY_ = 0;
+  uint16_t bubPrevIn_[2] = {};
+  uint16_t bubNew_[2] = {};  // (this frame's new presses, by SNES controller)
+  // (Brothers Collide: each one's feet last frame, by role; -1 none; bounces made)
+  int bumpFeet_[2] = {-1, -1};
+  uint32_t bumps_ = 0;
+  void bumpCheck();
+  uint32_t bubMade_ = 0, bubPops_ = 0;
+  uint32_t bubNoSpot_ = 0;  // (testing: out of a bubble with no free place found)
+  struct BubShot {
+    bool on = false;
+    int x = 0, y = 0;
+  };
+  BubShot bubHist_[3];  // (where it's drawn: this frame's, the last's, ..., see drawBubble)
+  bool bubCan(int role) const;
+  void bubbleCheck();
+  void bubbleFrame();
+  void bubbleStart(int x, int y);
+  void bubblePop(bool hop);
+  // (the game's tables: metatiles it can't land on, by their top two bits
+  // (ClimbMTileUpperExt), and the two coins: see landAt)
+  uint8_t climbTop_[4] = {};
+  uint8_t coinMt_[2] = {};
+  bool solidOk_ = false;
+  bool landAt(int px, int py) const;
+  bool bubbleFree(int x, int y, bool big) const;
+  bool bubbleSpot(int& x, int& y, bool big, int reach) const;
+  void bubbleApply();
+  void bubbleShot();
   // Luigi's animation frame's tiles (see coopExec)
   uint16_t p2Tiles_[256] = {};
   uint16_t p2TileBase_ = 0, p2TileWords_ = 0;
+  // (... and what was drawn when the sprite buffer last went to the PPU, its
+  // NMI (see latchShown): what the screen shows, though the next frame's
+  // drawing may have begun before its top row)
+  uint16_t dmaTiles_[256] = {};
+  uint16_t dmaTileBase_ = 0, dmaTileWords_ = 0;
+  bool dmaDrawn_ = false;
+  // (each one's status and star, and who the game's player was, as he was
+  // drawn: see latchShown)
+  uint8_t sprForm_[2][2] = {}, dmaForm_[2][2] = {};
+  bool sprLuigi_ = false, dmaLuigi_ = false;
+  // (testing: row 0s where the drawing under way differed from what the PPU
+  // had: low 16 bits, his drawing begun anew (shown as last sent, as the old
+  // test didn't); high, drawn since (not shown, as the old test did))
+  uint32_t lateRows_ = 0;
+  uint8_t dmaSave_[2][8][4] = {};
+  int dmaBase_[2] = {};
+  void latchShown();
   bool lockForced_ = false;  // [ScrollLock] set for Mario's turn (Luigi is ahead)
   std::vector<uint8_t> p2_, p1Hold_, keepHold_;
   void coopInit(uint8_t bankLo, uint8_t bankHi);
@@ -394,6 +530,14 @@ private:
   // camera on page $FF.)
   int camera() const { return (int8_t)ram(0x071a) * 256 + ram(0x071c); }
   bool leavesBuilt(int x);
-  int parserPos() const { return (int8_t)ram(0x0725) * 256 + ram(0x0726) * 16; }
+  int parserPos() const {
+    // (held while the last picture fades out: see holdView_)
+    if (holdView_ && !snes_.ppu.forcedBlank() && snes_.ppu.brightness() > 0) return heldParser_;
+    return (int8_t)ram(0x0725) * 256 + ram(0x0726) * 16;
+  }
+  // Leaving play or the victory, while its last picture fades out: the camera
+  // and the parser as its last frame had them (see frameStart).
+  bool holdView_ = false;
+  int heldCam_ = 0, heldParser_ = 0;
   void trackParser();
 };

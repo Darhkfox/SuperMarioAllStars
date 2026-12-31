@@ -26,11 +26,13 @@ struct PpuLayerRemap {
   // 3, the margin is left transparent.
   uint8_t edge = 0;
   uint8_t mirror = 0;
+  uint8_t repeatMin = 0;  // (edge: a span repeats over this many px at least to be carried on; 0 = 32)
 };
 // Sprites whose top-left (screen coords) lies in the zone get shifted by dx.
 struct PpuObjZone {
   int16_t x0, y0, x1, y1;
   int16_t dx;
+  int16_t only = -1;  // (just this OAM entry; -1: any in the zone)
 };
 
 class Ppu;
@@ -78,7 +80,7 @@ public:
     extR = r < 0 ? 0 : (r > kMaxExt ? kMaxExt : r);
   }
   bool noSpriteLimit = false;
-  int wideWindowMode = 0;    // margins for this line's windows: 0 = extend edge values, 1 = outside of windows
+  int wideWindowMode = 0;    // margins for this line's windows: 0 = extend edge values, 1 = outside of windows, 2 = turned round at the edges
   PpuHooks* hooks = nullptr;
   PpuLayerRemap layerRemap[5];  // per line, filled by hooks (BG1-4, OBJ unused)
   PpuObjZone objZones[8];
@@ -89,10 +91,12 @@ public:
   // Per-sprite colours (SMB1 co-op's Luigi): OAM entries set here (reset each
   // line) take objAltColors instead of their palette.
   uint64_t objAltMask[2] = {};
+  uint64_t objAltOwnMask[2] = {};  // (reset each line: of those, ones keeping their palette's colours, the alt tiles only)
+  bool objAltInPlace = false;  // (reset each line: those entries keep their place, not put behind the rest)
   uint16_t objAltColors[16] = {};
   // ... and their tiles in VRAM words [objAltTileBase, + objAltTileWords) from
   // here instead (Luigi's animation frame; the player's tiles in VRAM are Mario's).
-  uint16_t objAltTiles[256] = {};
+  uint16_t objAltTiles[2048] = {};
   uint16_t objAltTileBase = 0, objAltTileWords = 0;
   // ... and others with colours of their own only (SMB1 co-op: Luigi as the
   // game's player); reset each line too.
@@ -100,14 +104,18 @@ public:
   uint16_t objAlt2Colors[16] = {};
   bool hideWideBg[4] = {};   // hide BG layer pixels in the margins
   int16_t bgHofsAdj[4] = {};  // extra horizontal scroll for this line (per BG layer)
+  int16_t bgVofsAdj[4] = {};  // ... and vertical
+  int16_t bgAdjKeepLo[4] = {1, 1, 1, 1}, bgAdjKeepHi[4] = {};  // ... except on x in [lo, hi] (the line's own scroll there)
   bool wideFetchAll[4] = {};  // ask fetchWideTile for every pixel of the layer, not only margins
   uint8_t debugLayers = 0x1f;  // debugging: layers to draw (bit 0-3 BG1-4, bit 4 OBJ)
   bool hideWideObj = false;
   bool objGroupMoves = true;  // high frame rate: a character's sprites move as one (off: each on its own; testing)
   bool maskWide = false;     // black out margins for this line
+  int fetchPy = 0;           // (the layer's pixel row, scroll included, of the tile fetchWideTile is asked for)
   bool skipRender = false;  // no pixels drawn (the lines' game hooks still run): a launcher preview booting out of sight
   bool subStill = false;     // high frame rate: this line's BG layers not moved on the in-between pictures (per line)
   int dimLeft = 0, dimRight = 0;  // darken the left / right margin for this line (0 none .. 256 black)
+  int dimKeep = -1;               // a BG layer (0-3) not darkened on this line (SMW's status bar, layer 3)
   // Margin pixels outside [wideShowLo, wideShowHi) are black on this line (a
   // screen wipe the game draws only on its 256 px, continued by a hook).
   int wideShowLo = -kMaxExt, wideShowHi = 256 + kMaxExt;
@@ -119,6 +127,18 @@ public:
   // 512 px: at 21:9, objects exist further out than that); used when set.
   int16_t objTrueX[128] = {};
   bool objTrueXSet[128] = {};
+  // Sprites a hook adds beyond the console's 128, for the margins only (never
+  // drawn over the 4:3 picture), behind the console's own: Super Mario World's
+  // Bowser's roof carried on either side, whose ending's text takes nearly
+  // all 128. X relative to the 4:3 screen; Y, tile, attributes as in OAM.
+  struct WideObj {
+    int16_t x;
+    uint8_t y, tile, attr;
+    bool big;
+  };
+  static constexpr int kWideObjMax = 96;
+  WideObj wideObj[kWideObjMax] = {};
+  int wideObjCount = 0;
   void clearObjTrueX() {
     for (bool& b : objTrueXSet) b = false;
   }

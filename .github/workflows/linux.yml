@@ -7,9 +7,14 @@ on:
   push:
     branches: [linux]
   workflow_dispatch:
+    inputs:
+      beta:
+        description: Also publish it as the public beta pre-release
+        type: boolean
+        default: false
 
 permissions:
-  contents: write  # (the beta pre-release)
+  contents: write  # (the beta pre-release, when asked for)
 
 jobs:
   appimage:
@@ -62,10 +67,32 @@ jobs:
           name: SuperMarioAllStars-Linux-x86_64
           path: SuperMarioAllStars-Linux-x86_64.AppImage
 
-      # The beta pre-release (tag linux-beta), replaced by each build of the
-      # linux branch: a plain download link for testers. Not marked Latest.
+      # The finished AppImage started on a virtual display, with Mesa's software
+      # drawing and no sound: the launcher's picture (it says the ROM isn't
+      # there) kept with the run.
+      - name: Start-up test
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb xauth libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri
+          mkdir -p shots home
+          export HOME=$PWD/home APPIMAGE_EXTRACT_AND_RUN=1 SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1
+          unset XDG_DATA_HOME
+          rc=0
+          xvfb-run -a -s "-screen 0 1280x800x24" timeout 90 \
+            ./SuperMarioAllStars-Linux-x86_64.AppImage --shot "$PWD/shots/launcher-linux.png" 6 || rc=$?
+          cp home/.local/share/SuperMarioAllStars/smas_port.log shots/smas_port-linux.log && cat shots/smas_port-linux.log
+          test $rc = 0 && test -s shots/launcher-linux.png
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: startup-test-linux
+          path: shots
+          if-no-files-found: ignore
+
+      # The beta pre-release (tag linux-beta), only when a run started by hand
+      # asks for it: a plain download link for testers. Not marked Latest.
       - name: Beta pre-release
-        if: github.ref == 'refs/heads/linux'
+        if: github.event_name == 'workflow_dispatch' && inputs.beta
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}

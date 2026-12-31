@@ -4,6 +4,7 @@
 // platform/android/app_android.cpp (Android), platform/linux/app_linux.cpp
 // (desktop Linux) and platform/macos/app_macos.mm (macOS).
 #pragma once
+#include "app/edition.h"
 #include "app/updatecheck.h"
 #include <cstdint>
 #include <cstdio>
@@ -38,6 +39,9 @@
 
 extern const wchar_t* kAppTitle;
 extern const char* kAppVersion;
+bool isSmasRom(const std::vector<uint8_t>& d, bool* exact);
+bool isSmwRomFile(const std::vector<uint8_t>& d, bool* exact);
+using RomCheck = bool (*)(const std::vector<uint8_t>&, bool*);
 
 struct App {
 #ifdef _WIN32
@@ -51,11 +55,33 @@ struct App {
   std::string updateTag;    // the newer release's tag ("v1.2"), or empty
   bool updateManual = false, updateStarted = false, updateTold = false;
   std::wstring msuDir;     // MSU-1 music packs (see app/msupack.h); exeDir/msu unless the platform says
+  std::wstring patchDir;   // ROM patches (Super Mario World's player sprites); exeDir/patches unless the platform says
+  std::string smwLuigiStatus;  // what became of the player sprites patch, for its option
+  bool smwLuigiOn = false;     // the SMW console runs with it
   std::wstring msuLoaded;  // the pack the console runs with (empty: none)
   std::string msuStatus;   // what became of the chosen pack, for the Audio page
   std::wstring msuBase;    // its tracks' path without "-N.pcm" (empty: none in use)
+  std::wstring smwMsuLoaded;  // Super Mario World's console: the pack it runs with (cfg.smwMsuPack as it started)
+  std::string smwMsuStatus;   // ... and what became of it
+  std::wstring smwMusicPack;  // (syncSmwMusic: the pack the Music Player has, "?" before the first)
+  bool smwMusicRom = false;   // ... and whether it has the ROM
   std::unique_ptr<Snes> snes;
   std::unique_ptr<SmasGame> game;
+  // Super Mario World: its own ROM and console. While it's played, `snes` and
+  // `game` are its console and the All-Stars one waits in parked* (see
+  // startSmw / stopSmw); on the launcher they're always All-Stars'.
+  std::vector<uint8_t> smwRomData;
+  std::wstring smwRomPath;
+  bool smwExact = true;
+  bool smwActive = false;
+  double smwPoll = 0;
+  std::unique_ptr<Snes> parkedSnes;
+  std::unique_ptr<SmasGame> parkedGame;
+  bool loadSmwRom();  // (found: the launcher gets its card; not while Super Mario World is switched off)
+  bool smwShown() const { return kSmwOnly || cfg.smwEnabled > 0 || smwActive; }  // (its card, achievements and options)
+  void setSmwEnabled(bool on);  // Options > Launcher > Super Mario World
+  bool startSmw();    // a fresh SMW console in place (power-on)
+  void stopSmw();     // back to the All-Stars console
   Video video;
   Audio audio;
   Input input;
@@ -90,6 +116,8 @@ struct App {
   struct SDL_Window* window = nullptr;
   bool pickingRom = false;
   void pickRom();   // the system file picker, the file copied into the app (see SmasActivity)
+  void romsTaken(int kinds);  // (desktop Linux, macOS: ROMs copied in, used at once)
+  void startChosen();         // (desktop Linux, macOS: startGame, at the start)
   void pollPick();
   void pickArt(int card);  // a cover (card 0-4) or the background (-1) chosen with the system picker (Android)
   void pollArtPick();
@@ -100,9 +128,15 @@ struct App {
   bool mouseShown = false;  // (Windows: the mouse moved on the launcher, its pointer shown till a key)
   int lastWantExt = 0;  // widescreen margin chosen by the last usable layout
   bool pendingDisplayMode = false;  // re-apply the display mode from the main loop
+  // Exclusive fullscreen refused while something else held the screen (the
+  // Snipping Tool's Print Screen overlay): tries so far, retaken from the main
+  // loop while focused (see applyDisplayMode); kExclusiveTries: given up.
+  int exclusiveTries = 0;
+  static constexpr int kExclusiveTries = 20;
   float menuAnim = 0;
   // input state
   uint16_t padState[2] = {0, 0};
+  uint16_t menuHeld[2] = {0, 0};  // (buttons held since the menu or launcher was up: kept from the game till let go, see updateInput)
   bool prevAction[2][kActCount] = {};
   bool prevSelect[2] = {false, false};
   bool prevMenuBtn[2] = {false, false};
@@ -129,6 +163,7 @@ struct App {
     double sumReal = 0, sumCounted = 0;  // (this window's time gone by, and its refreshes counted)
     int nWin = 0;
     bool clockMode = false;         // game time from the clock: the refreshes counted drifted
+    int bfiPhase = 0;               // black frame insertion: this pass's place in the frame's refreshes (see app_win)
     unsigned logPresents = 0, logRefreshes = 0;
   } pacing;
   double fpsTimer = 0;
@@ -203,12 +238,15 @@ struct App {
   void frame(double dt, int gameFrames);
   void render();
   bool loadRom();
-  bool findRom(std::wstring* out);
+  bool findRom(std::wstring* out, RomCheck accept = isSmasRom);
   void romReady();                    // a ROM was loaded: the console, music and previews
   void pollRom(double dt);            // looks for the ROM again while it is missing
   void launchGame(GameId g);
   void returnToLauncher();
   void applyMsu(std::vector<uint8_t>& rom);  // (loadRom: the chosen pack's patch and chip)
+  bool applySmwLuigi(std::vector<uint8_t>& rom);  // (startSmw: the player sprites patch, if on and found)
+  void applySmwMsu(std::vector<uint8_t>& rom);    // (startSmw, after it: its music pack's patch and chip)
+  void syncSmwMusic();                            // (the Music Player: Super Mario World's ROM and chosen pack)
   void reloadForMsu();
   void checkForUpdate(bool manual);  // (manual: Check Now, which says what it found)
   void updateTick();                 // (each pass: a finished check's result)
@@ -244,6 +282,7 @@ struct App {
 #endif
   void screenshot();
   std::wstring statePath(int slot) const;
+  void sortOldStates();
   // menu pages
   std::shared_ptr<MenuPage> pageMain();
   std::shared_ptr<MenuPage> pageDisplay();
@@ -286,7 +325,7 @@ std::string narrow(const std::wstring& w);
 bool readAll(const std::wstring& path, std::vector<uint8_t>& out);
 bool writeAll(const std::wstring& path, const void* d, size_t n);
 // Whether the data is the Super Mario All-Stars ROM (headered or not); `exact`:
-// the USA dump the port is tuned for.
-bool isSmasRom(const std::vector<uint8_t>& d, bool* exact);
+// the USA dump the port is tuned for. (isSmwRomFile: Super Mario World's, the
+// USA dump B19ED489.)
 // The pacing modes (see App::run).
 enum { kPaceVsync = 0, kPaceTimer = 1 };

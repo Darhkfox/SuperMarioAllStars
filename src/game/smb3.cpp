@@ -21,6 +21,7 @@ constexpr int kCruise = 8;  // the usual auto-scroll speed (1/2 px a frame)
 // Beyond either 4:3 spawn column (left: (camera - $20) & ~15), for an object
 // in column `rel` (relative to the camera).
 bool beyondReach43(int rel) { return rel > kSpawnReach43R || rel < -0x2f; }
+constexpr uint8_t kCheep = 0x77;  // the green Cheep-Cheep's kind (see swimIn)
 // The object update loop's JSR $90EC and the instruction after it (see the
 // hooks further down).
 constexpr uint32_t kObjUpdate = 0x27906a, kObjUpdated = 0x27906d;
@@ -61,6 +62,7 @@ void Smb3Engine::frameStart(int want, bool active, bool hudAnchor) {
   hudAnchor_ = hudAnchor;
   want_ = want;
   active_ = active;
+  pauseUp_ = ram(0x037a) != 0;
   uint8_t ts = ram(0x070a), nmi = ram(0x0100);
   vertical_ = ram(0x0425) != 0;
   // Levels: tilesets 1-14 (7: the toad house, a single-page room), in the
@@ -73,6 +75,7 @@ void Smb3Engine::frameStart(int want, bool active, bool hudAnchor) {
   // level's view through those frames, so it doesn't change at full
   // brightness, until the screen has gone dark after being lit.
   bool black = snes_.ppu.forcedBlank() || snes_.ppu.brightness() == 0;
+  if (levelNmi) splitFloor_ = nmi == 0xa0;
   if (levelTs && levelNmi) {
     levelShown_ = true;
     levelLit_ = false;
@@ -92,6 +95,7 @@ void Smb3Engine::frameStart(int want, bool active, bool hudAnchor) {
     else if (rampFrames_ > 0 && speed == lastSpeed_) rampFrames_--;
     ramping_ = rampFrames_ > 0;
     lastSpeed_ = speed;
+    cannonBeats();
   }
   // Single-page areas (king's rooms, bonus rooms, boss rooms) have nothing
   // beside the 256 px screen: they are shown wide, centred, black either
@@ -129,6 +133,7 @@ void Smb3Engine::frameStart(int want, bool active, bool hudAnchor) {
     tileTable_ = (uint32_t(bank) << 16) | snes_.peek16(0x21ce5a + 2 * ts);
     memcpy(tileSnap_[0], snes_.wram + 0x2000, kTileMem);
     memcpy(tileSnap_[1], snes_.wram + 0x4000, kTileMem);
+    if (vertical_ && ext_ > 0) planVertical();
   }
   // Object activity range (data tables in bank $21, compare operands in $27).
   if (active && ext_ > 0 && !onePage_ && !spade_) {
@@ -145,6 +150,7 @@ void Smb3Engine::frameStart(int want, bool active, bool hudAnchor) {
       for (int s = 0; s <= 4; s++) {
         uint8_t idx = ram(0x0659 + s);
         if (!optional_[s] || !ram(0x0661 + s) || idx >= 0x30) continue;
+        freeTail(s);
         snes_.wram[0x0661 + s] = 0;
         snes_.wram[0x1b10 + idx] &= 0x7f;
         optional_[s] = optNormal_[s] = false;
@@ -177,6 +183,7 @@ void Smb3Engine::frameStart(int want, bool active, bool hudAnchor) {
     forgetParked();  // (parked objects' spawn flags are clear: the 4:3 range reaches them)
     forgetHeldControls();  // (likewise the held controllers)
   }
+  if (gameplay_ && !vertical_) early_.frame(cam16_);
   updateWarp();
 }
 
@@ -283,10 +290,10 @@ void Smb3Engine::goalWalk() {
 // starts (`on`: the test before the tally; else the one stopping him, where
 // Y is $FF).
 bool Smb3Engine::goalStop(bool on) {
-  if (!gameplay_ || ext_ == 0) return false;
+  if (!gameplay_ || (ext_ == 0 && !coop_)) return false;
   int cam = ram(0x0210) | ram(0x0211) << 8;
   int rel = (ram(0x0043) << 8 | ram(0x005e)) - cam;
-  bool past = rel >= 256 + extR_ + 0x20;
+  bool past = rel >= 256 + extR_ + 0x20 && !goalWaits();
   if (on) {
     snes_.cpu.r.pc = past ? 0xcb36 : 0xcb63;  // ($28:CB36 on; $CB63 not yet)
   } else {
@@ -356,9 +363,32 @@ int Smb3Engine::framesToSpawn(int col) const {
 // five level-object slots all that time, so objects the 4:3 game has could
 // find none free (5-6 lost most of its Para-Beetles at 21:9): remove it, with
 // its level object spawnable again, and spawn it once it is due in view.
+static bool hasTail(uint8_t id) { return id == 0x4f || id == 0x58 || id == 0x59 || id == 0x61 || id == 0x6a; }
+
+// The two tails of the Fire Chomps, Fire Snakes and the like ($06B4) are given
+// out as they start; one taken away hands its own back, as the game's own
+// deletion does ($27:9C33). (Kept, those after found none and went at once:
+// 5-9's second Fire Chomp.)
+void Smb3Engine::freeTail(int slot) {
+  const uint8_t tail = ram(0x0771 + slot);
+  if (hasTail(ram(0x0671 + slot)) && ram(0x0661 + slot) != 1 && tail < 2) snes_.wram[0x06b4 + tail] = 0;
+}
+
+// Whether level object `idx`, due now, has a tail to get if it needs one: from
+// one the 4:3 game has deleted by now, or one only here so far, if both are
+// out (2-3's Fire Snakes).
+bool Smb3Engine::tailFor(int idx) {
+  if (!hasTail(ram(0x1b41 + 3 * idx)) || !ram(0x06b4) || !ram(0x06b5)) return true;
+  for (int s = 0; s <= 4; s++)
+    if (ram(0x0661 + s) > 1 && hasTail(ram(0x0671 + s)) && ram(0x0659 + s) < 0x30 && (lost43_[s] || optional_[s]) && !standsBy(s))
+      return evict(s, lost43_[s] && !optional_[s]);
+  return true;
+}
+
 bool Smb3Engine::park(int slot) {
   uint8_t idx = ram(0x0659 + slot);
   if (parkedCount_ == kMaxParked || idx >= 0x30) return false;  // (flags: $1B10-$1B3F)
+  freeTail(slot);
   parked_[parkedCount_++] = Parked{idx, hold_[slot]};
   snes_.wram[0x0661 + slot] = 0;
   snes_.wram[0x1b10 + idx] &= 0x7f;
@@ -381,14 +411,42 @@ bool Smb3Engine::dueColumn(int* col) {
     if ((ram(0x1b10 + parked_[i].idx) & 0x80) || at(h, framesToSpawn(h.col)) - cam < -extL_ - 64)
       parked_[i--] = parked_[--parkedCount_];
   }
+  // The columns the 4:3 game's checks have come to, and the slots it has in
+  // use: an object finding all five taken there is lost to it till its column
+  // is checked again, and is here (come later, it took the slot of the next
+  // one, and that of the one after: 5-3's shoe Goombas never came). One it had
+  // room for is owed, till well inside its screen.
+  const int right43 = (cam + kSpawnReach43R) & ~15, left43 = (cam - 0x20) & ~15;
+  const bool goesLeft = ram(0x0025) & 1;
+  const int check43 = goesLeft ? left43 : right43;
+  int used43 = 0;
+  for (int s = 0; s <= 4; s++)
+    used43 += ram(0x0661 + s) && !optional_[s] && !lost43_[s];
   for (int i = 0; i < retryCount_; i++) {  // (spawned, out of range, or tried enough)
-    // Also one well inside the 4:3 game's screen by now: had that game had
-    // room for it, so would this one (see evictOptional); it lost it too.
     int rel = retry_[i].col - cam;
+    // (Auto-scroll carries the player on: a platform missing, there's no way
+    // on; better late.)
+    const uint8_t id = ram(0x1b41 + 3 * retry_[i].idx);
+    const bool vital = autoscroll() && (id == 0x24 || (id >= 0x26 && id <= 0x28) || id == 0x2c || (id >= 0x36 && id <= 0x38));
+    if (rel > -0x10 && rel < (vital ? 0x40 : 0xe0)) retry_[i].tries &= ~kOwed;
+    else if (retry_[i].col == check43 && used43 < 5) {
+      if (!(retry_[i].tries & kOwed)) retry_[i].tries = kOwed;  // (its tries for the margins forgotten)
+    }
+    // (Late, a slot having come free since, if it takes nobody's place: the
+    // console's own may have come free just before, an enemy it lost having
+    // gone another way here; 3-7's last Paratroopa.)
+    else if (goesLeft ? retry_[i].col > left43 : retry_[i].col < right43) {
+      int n = used43 + ahead43(goesLeft, check43);
+      for (int j = 0; j < retryCount_; j++) n += (retry_[j].tries & kOwed) != 0 && j != i;
+      if (n < 5) retry_[i].tries |= kOwed;
+    }
     if (rel > kSpawnReach43R + extR_ || rel < -0x30 - extL_ || (ram(0x1b10 + retry_[i].idx) & 0x80) ||
-        retry_[i].tries >= 8 || (rel > -0x10 && rel < 0xe0))
+        ((retry_[i].tries & ~kOwed) >= 8 && !(autoscroll() && beyondReach43(rel))))
       retry_[i--] = retry_[--retryCount_];
   }
+  auto lost = [&](const Retry& e) {
+    return !(e.tries & kOwed) && (goesLeft ? e.col > left43 : e.col < right43);
+  };
   // First what the 4:3 game has by now (its spawn point is reached): room is
   // made for it if need be, from an object only the margins show so far.
   auto take = [&](int c) {
@@ -399,7 +457,7 @@ bool Smb3Engine::dueColumn(int* col) {
     if (framesToSpawn(parked_[i].start.col) == 0 && (freeSlots > 0 || evictOptional()))
       return take(parked_[i].start.col);
   for (int i = 0; i < retryCount_; i++)
-    if (!beyondReach43(retry_[i].col - cam) && (freeSlots > 0 || evictOptional())) {
+    if (!beyondReach43(retry_[i].col - cam) && !lost(retry_[i]) && mayCome(retry_[i].idx, retry_[i].col) && tailFor(retry_[i].idx) && (freeSlots > 0 || evictOptional())) {
       retry_[i].tries++;
       return take(retry_[i].col);
     }
@@ -424,6 +482,7 @@ bool Smb3Engine::dueColumn(int* col) {
   }
   for (int i = 0; i < retryCount_; i++) {
     int out = outside(retry_[i].col - cam);
+    if (lost(retry_[i]) || (retry_[i].tries & ~kOwed) >= 8 || !mayCome(retry_[i].idx, retry_[i].col)) continue;
     if (best < 0 || out < bestOut) {
       best = i;
       bestOut = out;
@@ -437,17 +496,40 @@ bool Smb3Engine::dueColumn(int* col) {
   return take(retry_[best].col);
 }
 
+// How many slots the 4:3 game will want while one spawned now is about (a
+// screen and its delete range on): for the objects not spawned yet in the next
+// columns from the one it checks, or only here so far.
+int Smb3Engine::ahead43(bool left, int col43) const {
+  int n = 0;
+  for (int s = 0; s <= 4; s++) n += ram(0x0661 + s) && optional_[s];
+  for (int i = 0; i < 0x30; i++) {
+    const uint8_t id = ram(0x1b41 + 3 * i), pos = ram(0x1b42 + 3 * i);
+    if (id == 0xff) break;
+    if (id >= 0xb4 || (ram(0x1b10 + i) & 0x80)) continue;
+    const int d = ((pos >> 4) << 8 | (pos & 15) << 4) - col43;
+    n += left ? d <= 0 && d >= -0x140 : d >= 0 && d <= 0x140;
+  }
+  return n;
+}
+
 // How far an object at `vx` (relative to the camera, 16 px wide) is outside
 // the view; < 0: in it.
 int Smb3Engine::outside(int vx) const { return std::max(-extL_ - 16 - vx, vx - 256 - extR_); }
 
 // Off-screen and beyond the 4:3 game's delete range for object `s` (the one
-// it was last tested with, see kDeleteRange; the widest until then): the 4:3
-// game has deleted it by now, the wide range keeps it for the margins.
-bool Smb3Engine::gone43(int s, int vx) const {
+// it was last tested with, see kDeleteRange): the 4:3 game has deleted it by
+// now, the wide range keeps it for the margins. One that is never tested
+// stays wherever it is: World 4's big blocks' ($47) sits at the level's start,
+// taken for one left behind it went when the slots ran out.
+bool Smb3Engine::past43(int s, int vx, int slack) const {
   static const int kDelL[3] = {-0x30, -0x80, -0x50}, kDelR[3] = {0x120, 0x180, 0x140};
-  int range = deleteRange_[s] == 0 || deleteRange_[s] == 2 || deleteRange_[s] == 4 ? deleteRange_[s] / 2 : 1;
-  return ram(0x0661 + s) == 2 && ram(0x0659 + s) < 0x30 && (vx < kDelL[range] - 16 || vx > kDelR[range] + 16);
+  if (deleteRange_[s] < 0) return false;
+  const int range = deleteRange_[s] / 2;
+  return vx < kDelL[range] - slack || vx > kDelR[range] + slack;
+}
+
+bool Smb3Engine::gone43(int s, int vx) const {
+  return ram(0x0661 + s) == 2 && ram(0x0659 + s) < 0x30 && past43(s, vx, 16);
 }
 
 // Frees object slot `s`: one the 4:3 game has deleted by now is removed (its
@@ -457,6 +539,7 @@ bool Smb3Engine::gone43(int s, int vx) const {
 bool Smb3Engine::evict(int s, bool gone) {
   uint8_t idx = ram(0x0659 + s);
   if (gone && !optional_[s]) {
+    freeTail(s);
     snes_.wram[0x0661 + s] = 0;
     snes_.wram[0x1b10 + idx] &= 0x7f;
     return true;
@@ -465,6 +548,7 @@ bool Smb3Engine::evict(int s, bool gone) {
   if (!optNormal_[s]) return park(s);
   optNormal_[s] = false;
   if (idx >= 0x30) return false;
+  freeTail(s);
   snes_.wram[0x0661 + s] = 0;
   snes_.wram[0x1b10 + idx] &= 0x7f;
   addRetry(idx, hold_[s].col);
@@ -484,10 +568,15 @@ bool Smb3Engine::evictHidden(int need) {
   for (int s = 0; s <= 4; s++) {
     if (!ram(0x0661 + s)) continue;
     int x = ram(0x005f + s) | ram(0x0044 + s) << 8;
-    if (std::abs(x - px) < 48) continue;
+    if (standsBy(s)) continue;
     int vx = x - cam, out = outside(vx);
     if (out < 0 && !(ram(0x0681 + s) & 1)) continue;  // (in sight)
-    bool gone = gone43(s, vx);
+    // (One waiting ahead for its time is as far out, but not left behind: two
+    // of one column, the Air Force's cannons, threw each other out by turns
+    // till the second was given up.
+    // The same in World 3's and 5's fortresses.)
+    bool gone = !optional_[s] && gone43(s, vx);
+    if (gone && out < 0 && vx > 128) continue;  // (ahead, in the picture: no better than the one it'd make way for)
     if (!gone && !(optional_[s] && out > need)) continue;
     int score = (gone ? 0x20000 : 0x10000) + std::max(out, 0);
     if (score > bestScore || best < 0) {
@@ -497,6 +586,17 @@ bool Smb3Engine::evictHidden(int need) {
     }
   }
   return best >= 0 && evict(best, bestGone);
+}
+
+// The player may be on it, or about to be: beside him, and not far above or
+// below. (Beside him alone, 5-9's platforms the screen had left behind kept
+// their slots while he stood at the wide view's left edge, and those ahead
+// came late or never.)
+bool Smb3Engine::standsBy(int s) const {
+  const int x = ram(0x005f + s) | ram(0x0044 + s) << 8, y = (int16_t)(ram(0x0071 + s) | ram(0x0056 + s) << 8);
+  auto by = [&](int px, int py) { return std::abs(x - px) < 48 && y - py > -32 && y - py < 112; };
+  int ox, oy;  // (co-op: or his brother)
+  return by(ram(0x005e) | ram(0x0043) << 8, (int16_t)(ram(0x0070) | ram(0x0055) << 8)) || (coopOther(&ox, &oy) && by(ox, oy));
 }
 
 // Frees a slot for an object the 4:3 game has by now, from one only the wide
@@ -511,7 +611,7 @@ bool Smb3Engine::evictOptional() {
   for (int s = 0; s <= 4; s++) {
     if (!ram(0x0661 + s)) continue;
     int x = ram(0x005f + s) | ram(0x0044 + s) << 8;
-    if (std::abs(x - px) < 48) continue;
+    if (standsBy(s)) continue;
     int vx = x - cam;
     bool gone = gone43(s, vx);  // (removed)
     if (!optional_[s] && !gone) continue;
@@ -525,6 +625,25 @@ bool Smb3Engine::evictOptional() {
     }
   }
   return best >= 0 && evict(best, bestGone);
+}
+
+// Frees a slot from an object out of sight altogether, the furthest from the
+// player, as the game's own deletion off-screen does (its level object
+// spawnable again).
+bool Smb3Engine::evictUnseen() {
+  int cam = cam16_ & 0x8000 ? cam16_ - 0x10000 : cam16_;
+  int px = ram(0x005e) | ram(0x0043) << 8, best = -1, bestFar = 47;
+  for (int s = 0; s <= 4; s++) {
+    if (ram(0x0661 + s) != 2 || ram(0x0659 + s) >= 0x30 || deleteRange_[s] < 0) continue;
+    int x = ram(0x005f + s) | ram(0x0044 + s) << 8;
+    // (32 px wide at most; $0681: its rows off the screen, both)
+    if (outside(x - cam) < 16 && (ram(0x0681 + s) & 3) != 3) continue;
+    if (std::abs(x - px) > bestFar) {
+      bestFar = std::abs(x - px);
+      best = s;
+    }
+  }
+  return best >= 0 && evict(best, true);
 }
 
 // $29:9BC9: the spawn routine found no free slot for level object $01, in
@@ -549,6 +668,74 @@ void Smb3Engine::spawnedOne() {
     if (i != done && (pos & 15) == colByte >> 4 && id < 0xb4 && !(ram(0x1b10 + i) & 0x80))
       addRetry(i, page << 8 | colByte);
   }
+}
+
+// A Cheep-Cheep the game had no slot for comes as soon as there is one. Its
+// place is then just past the 4:3 screen, but in the wide view: it appeared
+// there out of nothing (6-6's pipes, user). It swims in from beyond the
+// view's edge instead, if its own water goes on that far: at its height, or
+// failing that a block or two above or below (they turn round at a wall). If
+// not, it waits: as on the console, where it only comes while the camera
+// stands within a block of its place.
+bool Smb3Engine::wayIn(int col, int y, int* x, int* toY) const {
+  const int cam = cam16_ & 0x8000 ? cam16_ - 0x10000 : cam16_, cols = (ram(0x0022) + 1) * 16;
+  const bool right = col - cam >= 120;
+  *x = right ? cam + 256 + extR_ + 2 : cam - extL_ - 18;
+  const int c0 = std::min(col, *x) >> 4, c1 = (std::max(col, *x) + 15) >> 4;
+  if (c0 < 0 || c1 >= cols) return false;
+  const auto at = [&](int c, int r) {
+    const int off = (c >> 4) * 0x1b0 + r * 16 + (c & 15);
+    return snes_.wram[0x2000 + off] | (snes_.wram[0x4000 + off] ? 0x100 : 0);
+  };
+  const int r0 = y >> 4;
+  if (r0 < 0 || r0 >= kFillRows) return false;
+  const int water = at(col >> 4, r0);
+  for (int d : {0, -1, 1, -2, 2}) {
+    const int r = r0 + d;
+    if (r < 0 || r + 1 >= kFillRows) continue;
+    bool open = true;  // (they rise and sink by half a block)
+    for (int c = c0; c <= c1 && open; c++) open = at(c, r) == water && !hardTile(at(c, r + 1));
+    if (!open) continue;
+    *toY = y + d * 16;
+    return true;
+  }
+  return false;
+}
+
+bool Smb3Engine::mayCome(int idx, int col) const {
+  const int cam = cam16_ & 0x8000 ? cam16_ - 0x10000 : cam16_;
+  if (ram(0x1b41 + 3 * idx) != kCheep || autoscroll() || outside(col - cam) >= 0) return true;
+  const uint8_t row = ram(0x1b43 + 3 * idx);
+  int x, y;
+  return wayIn(col, row << 4, &x, &y);
+}
+
+void Smb3Engine::swimIn() {
+  const int slot = snes_.cpu.r.x & 0xff;
+  if (!active_ || want_ <= 0 || vertical_ || sweeping_ || autoscroll()) return;
+  if (slot > 4 || ram(0x0671 + slot) != kCheep) return;
+  const int cam = cam16_ & 0x8000 ? cam16_ - 0x10000 : cam16_;
+  const int col = ram(0x005f + slot) | ram(0x0044 + slot) << 8;
+  int x, y;
+  if (outside(col - cam) >= 0 || !wayIn(col, ram(0x0071 + slot) | ram(0x0056 + slot) << 8, &x, &y)) return;
+  uint8_t* w = snes_.wram;
+  w[0x005f + slot] = (uint8_t)x;
+  w[0x0044 + slot] = (uint8_t)(x >> 8);
+  w[0x0071 + slot] = (uint8_t)y;
+  w[0x0056 + slot] = (uint8_t)(y >> 8);
+}
+
+// $29:A058: the level mode that sends in Cheep-Cheeps (7-4's water, $B5) has
+// placed one at the 4:3 screen's left or right edge (Y = 0 or 1): the view's.
+bool Smb3Engine::cheepEvent() {
+  if (!active_ || want_ <= 0 || ext_ == 0 || vertical_) return false;
+  const int slot = snes_.cpu.r.x & 0xff;
+  if (slot > 4) return false;
+  const int cam = ram(0x0210) | ram(0x0012) << 8;
+  const int x = snes_.cpu.r.y & 1 ? cam + 256 + extR_ : cam - extL_ - 16;
+  snes_.wram[0x005f + slot] = (uint8_t)x;
+  snes_.wram[0x0044 + slot] = (uint8_t)(x >> 8);
+  return false;
 }
 
 // $29:9B37: the spawn routine has matched level object X (id at $1B3F+Y) to
@@ -687,6 +874,112 @@ void Smb3Engine::onWrite(uint32_t adr, uint8_t v) {
   }
 }
 
+// The platforms that swing to and fro ($27, $37 across, $28, $38 up and down;
+// $28:B93A): from standing, 1/16 px a frame faster every other frame, a while
+// at 1 px a frame, and back. They start as they spawn, so on auto-scroll the
+// wide view had each as much out of step with the level, and with one
+// another, as it spawned it sooner (5-9 much harder than it is, user's
+// tester). Till the 4:3 game spawns it, one is where its swing had to be for
+// it to come by its start at that frame.
+struct Smb3Engine::Swing {
+  int pos = 0, speed = 0, dir = 0, timer = 0, sub = 0;  // (pos: 1/256 px from its start)
+  void step(bool even, int rest) {
+    if (timer) timer--;
+    if (!timer && even) {
+      speed += dir ? 1 : -1;
+      if (speed == (dir ? 16 : -16)) {
+        dir ^= 1;
+        timer = rest;
+      }
+    }
+    pos += speed * 16;
+  }
+  // (A red Paratroopa, $22:C2E1: down first, faster every fourth frame.)
+  void fly() {
+    pos += speed * 16;
+    if (timer) timer--;
+    if (timer || ++sub & 3) return;
+    speed += dir ? -1 : 1;
+    if (speed == (dir ? -16 : 16)) {
+      dir ^= 1;
+      timer = 0x30;
+    }
+  }
+  bool start() const { return !speed && !dir && !timer && !(sub & 3); }
+};
+
+bool Smb3Engine::swings(int slot) const {
+  const uint8_t id = ram(0x0671 + slot);
+  return slot <= 4 && (id == 0x27 || id == 0x28 || id == 0x37 || id == 0x38);
+}
+
+// ... and the red Paratroopas, on auto-scroll (3-6, 1-4).
+bool Smb3Engine::flies(int slot) const { return slot <= 4 && ram(0x0671 + slot) == 0x6f && autoscroll(); }
+
+// ... `n` frames after its start, that `k` frames from now ($0565: the game's
+// frame count; the rest at full speed by its $4D, $21:BCC0).
+Smb3Engine::Swing Smb3Engine::swingAt(int slot, int n, int k) const {
+  const int rest = snes_.peek(0x21bcc0 + (ram(0x004d + slot) & 1)), c = ram(0x0565) + k;
+  Swing s;
+  if (flies(slot)) {
+    for (int i = 1; i <= n; i++) s.fly();
+    return s;
+  }
+  for (int i = 1; i <= n; i++) s.step(((c + i) & 1) == 0, rest);
+  return s;
+}
+
+int Smb3Engine::swingPeriod(int slot) const {
+  const int rest = snes_.peek(0x21bcc0 + (ram(0x004d + slot) & 1));
+  Swing s;
+  const bool fly = flies(slot);
+  if (!fly && !swings(slot)) return 0;
+  for (int i = 1; i < 1024; i++) {
+    if (fly) s.fly();
+    else s.step((i & 1) == 0, rest);
+    if (!(i & 1) && s.start()) return i;
+  }
+  return 0;
+}
+
+// Its swing set, and its place by as much as that moves it (it may have been
+// carried along, $05FE).
+void Smb3Engine::setSwing(int slot, const Swing& to, int moved) {
+  uint8_t* w = snes_.wram;
+  const bool fly = ram(0x0671 + slot) == 0x6f, across = !fly && ram(0x0671 + slot) & 1;
+  const uint16_t hi = across ? 0x0044 : 0x0056, lo = across ? 0x005f : 0x0071, sub = across ? 0x074f : 0x0761;
+  const int at = (w[hi + slot] << 16 | w[lo + slot] << 8 | w[sub + slot]) + moved;
+  w[hi + slot] = (uint8_t)(at >> 16);
+  w[lo + slot] = (uint8_t)(at >> 8);
+  w[sub + slot] = (uint8_t)at;
+  if (!fly) w[0x008c + slot] = (uint8_t)to.speed;
+  if (!across) w[0x009e + slot] = (uint8_t)to.speed;
+  w[0x0518 + slot] = (uint8_t)to.timer;
+  if (fly) {
+    w[0x1fd2 + slot] = (uint8_t)to.dir;
+    w[0x004d + slot] = (uint8_t)to.sub;
+  } else {
+    w[0x0068 + slot] = (uint8_t)to.dir;
+  }
+}
+
+// Each frame after its own step: the scroll not as fast as thought (picking
+// up at a level's start), it goes a frame's worth further or less at a time.
+void Smb3Engine::keepSwing(int slot) {
+  const int k = framesToSpawn(hold_[slot].col), period = swingPeriod(slot);
+  if (ram(0x009c) || !period) return;  // (all stands still)
+  swing_[slot] = (int16_t)((swing_[slot] + 1) % period);
+  if (k < 0) return;
+  const int off = ((-k - swing_[slot]) % period + period + period / 2) % period - period / 2;
+  if (off) {
+    const int to = (swing_[slot] + (off > 0 ? 1 : -1) + period) % period;
+    const Swing a = swingAt(slot, swing_[slot], k), b = swingAt(slot, to, k);
+    setSwing(slot, b, b.pos - a.pos);
+    swing_[slot] = (int16_t)to;
+  }
+  if (k == 0) held_[slot] = kFree;
+}
+
 // After its initialisation (or when taken on from the level-load sweep), an
 // object spawned beyond the 4:3 reach on auto-scroll: standing still, moving
 // away, or already where the 4:3 game spawns it, it just runs; heading into
@@ -699,8 +992,16 @@ void Smb3Engine::leadIn(int slot) {
   int cam = ram(0x0210) | ram(0x0211) << 8;
   int at = (h.vars[1] << 16 | h.vars[0] << 8 | h.vars[6]) - std::max(k, 0) * step;
   optional_[slot] = k > 0;
-  if (step >= 0 || k == 0) {
+  const int period = k > 0 ? swingPeriod(slot) : 0;
+  if (period) {
+    swing_[slot] = (int16_t)((period - k % period) % period);
+    const Swing s = swingAt(slot, swing_[slot], k);
+    setSwing(slot, s, s.pos);
+    held_[slot] = kSwing;
+  } else if (step >= 0 || k == 0) {
     held_[slot] = kFree;
+    // (No speed yet: a walker gets its own in its first turn. See earlyhold.h.)
+    if (step == 0 && k != 0 && !returning_[slot]) early_.take(slot, 1, w[0x0671 + slot], h.col);
   } else if (k > 0 && (at >> 8) - cam <= 256 + extR_ + 16) {
     w[0x0044 + slot] = at >> 16;  // in view on the 4:3 timeline already
     w[0x005f + slot] = at >> 8;
@@ -712,7 +1013,68 @@ void Smb3Engine::leadIn(int slot) {
 }
 
 
+// Normal scrolling: an enemy of the level's list spawned where only the wide
+// view reaches so far keeps to its start till the 4:3 game's spawn column
+// gets there (see earlyhold.h).
+struct Smb3Engine::EarlyObj {
+  Smb3Engine& g;
+  int s;
+  uint8_t* w = g.snes_.wram;
+  static constexpr uint16_t kAt[] = {0x005f, 0x0044, 0x074f, 0x008c, 0x0679, 0x0071, 0x0056, 0x0761, 0x009e};
+  enum { kX, kXHi, kXSub, kSpd, kFlip, kY, kYHi, kYSub, kYSpd, kVars };
+  static_assert(sizeof(kAt) / sizeof(kAt[0]) == kVars, "");
+  static constexpr int kDue = 1;
+  uint8_t& var(int k) const { return w[kAt[k] + s]; }
+  uint8_t id() const { return w[0x0671 + s]; }
+  bool alive() const { return w[0x0661 + s] == 1 || w[0x0661 + s] == 2; }
+  bool ready() const { return w[0x0661 + s] == 2; }
+  bool frozen() const { return false; }
+  bool grounded() const { return (w[0x00a7 + s] & 4) != 0; }
+  int away(int side, int col) const {  // (px till the 4:3 spawn column is there)
+    const int cam = w[0x0210] | w[0x0211] << 8;
+    return side > 0 ? col - kSpawnReach43R - cam : cam - 0x2f - col;
+  }
+  bool playerNear() const { return std::abs((var(kX) | var(kXHi) << 8) - (w[0x005e] | w[0x0043] << 8)) < 0x50; }
+  void turn() const {
+    var(kSpd) = (uint8_t)-var(kSpd);
+    var(kFlip) ^= 0x40;
+  }
+  // (Platforms' and Fire Chomps' own: their way, state and timers.)
+  static constexpr uint16_t kMore[] = {0x004d, 0x0068, 0x0518, 0x1021, 0x0691, 0x1fd2};
+  bool more() const { return s <= 4 && (id() == 0x58 || id() == 0xad || id() == 0x3c || g.swings(s)); }
+  void catchMore() const {
+    if (more()) for (int k = 0; k < 6; k++) g.more_[s][k] = w[kMore[k] + s];
+  }
+  void keep(const uint8_t*) const {
+    if (more()) for (int k = 0; k < 6; k++) w[kMore[k] + s] = g.more_[s][k];
+  }
+  void wayTo(uint8_t* to) const {
+    to[kSpd] = var(kSpd);
+    to[kFlip] = var(kFlip);
+  }
+  void walkAs(const uint8_t* from) const {
+    var(kSpd) = from[kSpd];
+    var(kFlip) = from[kFlip];
+  }
+  EarlyHold::Kind kind() const {
+    switch (id()) {
+      case 0x29: case 0x3f: case 0x40: case 0x55:                        // Spike, Dry Bones, Buster Beetle, Bob-omb
+      case 0x6c: case 0x6d: case 0x70: case 0x71: case 0x72:             // Koopas, Buzzy Beetle, Spiny, Goomba
+      case 0x7a: case 0x7b: case 0x7c: return EarlyHold::kWalk;          // the giant ones
+      case 0x2b:                                                         // the shoe's Goomba
+      case 0x6e: case 0x73: case 0x7e: return EarlyHold::kHop;           // Paratroopa, Paragoomba, the giant one
+      case 0x27: case 0x28: case 0x37: case 0x38: case 0x3c:             // platforms swinging, on a track
+      case 0x58: case 0xad:                                              // Fire Chomp; Rocky Wrench (under the deck)
+      case 0x74: return EarlyHold::kPark;                                // the micro-Goombas' (it only flies up)
+    }
+    return EarlyHold::kAsIs;
+  }
+};
+constexpr uint16_t Smb3Engine::EarlyObj::kAt[];
+constexpr uint16_t Smb3Engine::EarlyObj::kMore[];
+
 bool Smb3Engine::holdBefore() {
+  seenBack();
   CpuRegs& r = snes_.cpu.r;
   int slot = r.x & 0xff;
   if (slot > 7) return false;
@@ -730,6 +1092,20 @@ bool Smb3Engine::holdBefore() {
     holdInit_ = true;
   }
   uint8_t st = w[0x0661 + slot];
+  if (slot <= 4 && prevState_[slot] == 0) {
+    const uint8_t idx = w[0x0659 + slot];
+    late_[slot] = (int16_t)(st && idx < 0x30 && since43_[idx] ? since43_[idx] - 1 : 0);
+  }
+  if (slot <= 4) {
+    // Deleted by the 4:3 game by now, or ever since: it may have turned round
+    // here and be back in view. Not lost any more once its own column is
+    // checked again (it spawns there again).
+    const uint8_t idx = w[0x0659 + slot], pos = idx < 0x30 ? w[0x1b42 + 3 * idx] : 0;
+    const int own = (pos >> 4) << 8 | (pos & 15) << 4;
+    if (st == 0 || prevState_[slot] == 0) lost43_[slot] = false;
+    else if (past43(slot, drawingRel_, 0)) lost43_[slot] = true;
+    else if (idx < 0x30 && own == ((ram(0x0025) & 1 ? cam - 0x20 : cam + kSpawnReach43R) & ~15)) lost43_[slot] = false;
+  }
   if (st == 0) {
     held_[slot] = kFree;
     optional_[slot] = optNormal_[slot] = false;
@@ -739,10 +1115,17 @@ bool Smb3Engine::holdBefore() {
     if (prevState_[slot] == 0 && slot <= 4 && (spawnerMade_ & (1 << slot))) {
       // Normal scrolling: spawned where only the wide view reaches so far, it
       // gives way to what the 4:3 game has (see evictOptional).
-      int col = ((w[0x0044 + slot] << 8) | w[0x005f + slot]) & ~15, rel = (int16_t)(col - cam);
+      int col = ((w[0x0044 + slot] << 8) | w[0x005f + slot]) & ~15;
+      if (w[0x0671 + slot] == kCheep && w[0x0659 + slot] < 0x30) {  // (its own place: it may be swimming in, see swimIn)
+        const uint8_t pos = w[0x1b42 + 3 * w[0x0659 + slot]];
+        col = (pos >> 4) << 8 | (pos & 15) << 4;
+      }
+      const int rel = (int16_t)(col - cam);
       hold_[slot].col = (int16_t)col;
       optional_[slot] = optNormal_[slot] = active_ && want_ > 0 && ts >= 1 && ts <= 0x0e && ts != 7 &&
                                            ram(0x0425) == 0 && beyondReach43(rel);
+      early_.slot[slot].side = 0;
+      if (optNormal_[slot]) early_.take(slot, rel > 0 ? 1 : -1, w[0x0671 + slot], col);
     } else if (!optNormal_[slot]) {
       optional_[slot] = false;
     }
@@ -779,6 +1162,24 @@ bool Smb3Engine::holdBefore() {
     }
   }
   spawnerMade_ &= (uint8_t)~(1 << slot);
+  if (!active_ || want_ <= 0 || st == 0) early_.slot[slot].side = 0;
+  else {
+    const bool caught = early_.slot[slot].caught;
+    early_.before(EarlyObj{*this, slot}, slot);
+    if (early_.slot[slot].side && early_.slot[slot].caught && !caught) EarlyObj{*this, slot}.catchMore();
+  }
+  // Most enemies turn to the player as they start up ($27:A837). On auto-scroll
+  // he can't be past the 4:3 screen's edge there; in the wide view's right
+  // margin he had those coming in turn round and go off with the screen: 5-6's
+  // Parabeetles, the way across, all gone. They see him at that edge.
+  if (on && st == 1 && slot <= 4) {
+    const int px = w[0x005e] | w[0x0043] << 8, lim = cam + 0xe0;
+    if (px < 0x8000 && px > lim) {
+      seenX_ = px;
+      w[0x005e] = (uint8_t)lim;
+      w[0x0043] = (uint8_t)(lim >> 8);
+    }
+  }
   if (held_[slot] != kWaiting || !holdCaptured_[slot]) return false;
   Hold& h = hold_[slot];
   auto restore = [&](int x) {
@@ -812,7 +1213,15 @@ bool Smb3Engine::holdBefore() {
   return true;
 }
 
+void Smb3Engine::seenBack() {
+  if (seenX_ < 0) return;
+  snes_.wram[0x005e] = (uint8_t)seenX_;
+  snes_.wram[0x0043] = (uint8_t)(seenX_ >> 8);
+  seenX_ = -1;
+}
+
 void Smb3Engine::holdAfter() {
+  seenBack();
   CpuRegs& r = snes_.cpu.r;
   int slot = r.x & 0xff;
   drawing_ = -1;
@@ -824,8 +1233,18 @@ void Smb3Engine::holdAfter() {
     }
   if (slot > 7) return;
   uint8_t* w = snes_.wram;
+  early_.after(EarlyObj{*this, slot}, slot);
   Hold& h = hold_[slot];
   uint8_t st = w[0x0661 + slot];
+  if (slot <= 4 && late_[slot] && st == 2) {  // (set up now: a platform joins its swing where that is by now)
+    const int period = held_[slot] == kFree && autoscroll() ? swingPeriod(slot) : 0;
+    if (period) {
+      const int n = late_[slot] % period;
+      const Swing s = swingAt(slot, n, -n);
+      setSwing(slot, s, s.pos);
+    }
+    late_[slot] = 0;
+  }
   if (held_[slot] == kWaiting && !holdCaptured_[slot]) {
     // First update (its initialisation) done: how it starts out on the console
     // (an object spawned again keeps its first start).
@@ -839,6 +1258,8 @@ void Smb3Engine::holdAfter() {
   } else if (held_[slot] == kLast) {
     for (int i = 0; i < kObjVarCount; i++) w[kObjVars[i] + slot] = h.vars[i];
     held_[slot] = kFree;
+  } else if (held_[slot] == kSwing) {
+    keepSwing(slot);
   } else if (held_[slot] == kAhead) {
     // Kept on the 4:3 timeline up to its 4:3 start, unless something changed
     // its course. The timeline assumes the scroll keeps its speed; where it
@@ -876,6 +1297,13 @@ void Smb3Engine::holdAfter() {
 bool Smb3Engine::inWideView(int slot) const {
   int ox = ram(0x005f + slot) | ram(0x0044 + slot) << 8, cam = ram(0x0210) | ram(0x0211) << 8;
   int rel = (int16_t)(ox - cam);
+  // (Its off-screen bits all set by itself ($0651 $FF, not what its place
+  // gives: on the 4:3 screen they'd be clear, and none of the game's own are
+  // all eight): out of everything's reach on purpose. Bowser, dying ($29:FD3D,
+  // back to his own state 2 to fall through the floor): taken for in view, a
+  // second hammer or fireball hit him again, killed then as any enemy (state
+  // 6: gone below the screen, no crash, the door never opened; a report).)
+  if (ram(0x0651 + slot) == 0xff && (ram(0x0671 + slot) == 0x18 || (rel >= 0 && rel <= 240))) return false;
   return rel > -extL_ - 16 && rel < 256 + extR_;
 }
 
@@ -914,6 +1342,61 @@ void Smb3Engine::trackSpawnGrowth() {
 
 // At the spawn routine ($29:9AE0, once per frame): point this frame's check
 // at the next queued column; frameStart restores the offsets.
+// Cannons fire 96 frames after they're spawned, then every so often: on
+// auto-scroll at the same places of the level each time. Spawned sooner for
+// the wide view, each ship's shots were all off that beat (the first ship's by
+// 59 frames of 135). The first is put on it. (Bullet Bills' launchers, types 1
+// and 2, load by chance.)
+void Smb3Engine::cannonBeat(int slot) {
+  if (!active_ || want_ <= 0 || ext_ == 0 || vertical_ || !autoscroll()) return;
+  const int type = ram(0x1a15 + slot), x = ram(0x1a35 + slot) | ram(0x1a2d + slot) << 8;
+  const int every = type == 3 ? 0xc0 : type >= 7 && type <= 0x14 ? 0x87 : 0;
+  const int k = framesToSpawn(x & ~15);
+  if (type == 4 && k > 0) {
+    // The turning one: every 61 frames from its spawn ($1A57), an eighth of a
+    // turn on each time it's on the screen ($06DB): turned back by those the
+    // wide view's margin adds (past 256: cannonGate).
+    int in = framesToSpawn(x + kSpawnReach43R - 0xdf - extR_), out = framesToSpawn(x + kSpawnReach43R - 0xff), more = 0;
+    for (int t = k % 61; t < out; t += 61) more += t >= in;
+    snes_.wram[0x1a57 + slot] = (uint8_t)(k % 61 + 1);
+    snes_.wram[0x06db + slot] = (uint8_t)(-more & 7);
+  }
+  if (!every || k <= 0) return;
+  const int seen = framesToSpawn(x + kSpawnReach43R - 0xef);  // (on the 4:3 screen, its place 0-239)
+  int wait = std::max(k + 0x60, seen) % every;
+  // (Not run out before the wide view has it: it would fire as it came in.)
+  if (wait < framesToSpawn(x + kSpawnReach43R - 0xef - extR_)) wait += every;
+  snes_.wram[0x06e3 + slot] = (uint8_t)std::min(wait, 255);
+}
+
+// Each frame: the ones just spawned. Those of a level's first screens wait for
+// the scroll to pick up speed (a few frames), which tells their time.
+void Smb3Engine::cannonBeats() {
+  if (!beatWait_) return;
+  if (!ram(0x009c)) beatWait_--;
+  if (beatWait_ && !(autoscroll() && (ramping_ || (int8_t)ram(0x1a0e) >= kCruise))) return;
+  for (int i = 0; i < 8; i++)
+    if (ram(0x1a15 + i) && ram(0x1a3d + i) < 0x30 && beatOwed_[ram(0x1a3d + i)]) cannonBeat(i);
+  for (uint8_t& b : beatOwed_) b = 0;
+  beatWait_ = 0;
+}
+
+// How long the 4:3 game has had each level object on auto-scroll: from its
+// column reached there, and a slot free.
+void Smb3Engine::count43() {
+  if (ram(0x009c) || !autoscroll()) return;
+  const int cam = (int16_t)(ram(0x0210) | ram(0x0211) << 8), right43 = (cam + kSpawnReach43R) & ~15;
+  int used43 = 0;
+  for (int s = 0; s <= 4; s++) used43 += ram(0x0661 + s) && !optional_[s] && !lost43_[s];
+  for (int i = 0; i < 0x30; i++) {
+    const uint8_t pos = ram(0x1b42 + 3 * i);
+    if (ram(0x1b41 + 3 * i) == 0xff) break;
+    const int col = (pos >> 4) << 8 | (pos & 15) << 4;
+    if (col > right43) since43_[i] = 0;
+    else if (since43_[i] ? since43_[i] < 0x4000 : col < right43 || used43 < 5) since43_[i]++;
+  }
+}
+
 void Smb3Engine::catchUpSpawn() {
   if (sweeping_ || !active_ || ext_ == 0 || vertical_) return;
   int side = ram(0x0025) & 1;  // 0 = right, 1 = left (scroll direction)
@@ -923,6 +1406,7 @@ void Smb3Engine::catchUpSpawn() {
   int col;
   // Level controllers whose 4:3 spawn point has come first; then objects due
   // back, on every other frame (the rest keep the usual checks).
+  count43();
   bool due = dueControl(&col) ||
              ((parkedCount_ > 0 || retryCount_ > 0) && !(ram(0x0015) & 1) && dueColumn(&col));
   if (due) {
@@ -958,6 +1442,14 @@ constexpr uint32_t kSweepEnd = 0x29a240;    // loop done: restore the camera
 constexpr uint32_t kSpawnCheck = 0x299ae0;  // horizontal spawn check (once per frame)
 constexpr uint32_t kSpawnNoSlot = 0x299bc9;  // ... which found no free object slot
 constexpr uint32_t kSpawned = 0x299c3f;      // ... which spawned level object $01
+constexpr uint32_t kCannonMade = 0x299dc7;   // a cannon or the like put in slot 0 of theirs, its type in A
+constexpr uint32_t kCheepEvent = 0x29a058;   // the level mode sending in Cheep-Cheeps placed one (X its slot, Y its side)
+// The player picks a block up ($32, Y newly pressed against it: $23:D4C9),
+// which becomes an object: the search for its slot, of five. With none free
+// nothing happens. Those only the margins show filled them, 7-9's blocks not
+// to be had until one had gone: room is made, as for an object the 4:3 game
+// has (see evictOptional), or else from one nobody sees.
+constexpr uint32_t kBlockGrab = 0x23d548;
 constexpr uint32_t kObjDeleted = 0x279c52;   // an object deleted off-screen (spawnable again)
 constexpr uint32_t kDeleteRange = 0x279bee;  // the off-screen delete test, A = its range (0/2/4)
 // Auto-scroll player bounds ($27:86BC-$86F4): at the pushing edge (screen X
@@ -1004,6 +1496,11 @@ constexpr uint32_t kShellOffscreen = 0x279425;
 // (kObjUpdate / kObjUpdated are declared at the top.)
 // NMI sprite upload (STZ $2102, then DMA from the $0800 buffer).
 constexpr uint32_t kOamUpload = 0x20f9a7;
+// The NMI's stream of the player's pose tiles ($20:F650: six 64-byte blocks
+// from bank $0238, $0220-$022B, to VRAM $6000; JSR'd from six places in the
+// NMI, each one's return below). Co-op: see poseStreamBefore.
+constexpr uint32_t kPoseStream = 0x20f650;
+constexpr uint32_t kPoseStreamRet[] = {0x20f061, 0x20f0d2, 0x20f11d, 0x20f144, 0x20f18f, 0x20f1c3};
 // (and the falling donut lift's ($54, $28:D3E2): off the 4:3 screen it
 // deletes itself; the player stood on one in a margin, it vanished at once
 // and he fell, 6-7)
@@ -1032,6 +1529,9 @@ constexpr uint32_t kGoalHide = 0x28cd4f, kGoalHideStore = 0x28cd5e, kGoalStop = 
 // ($0553, $BF, $0587): the one way to be killed by an enemy that doesn't go
 // through the hurt routine ($27:A4C6, which the grace after a hit stops).
 constexpr uint32_t kBassSwallow = 0x28c6ea;
+// The player's update, at its test for a pit, before his screen Y's high byte
+// is looked at ($23:C2D0): see kBassSwallow's co-op case.
+constexpr uint32_t kPitView = 0x23c2d0;
 // The hurt routine's test for the grace, the star and the like ($27:A4DA, BEQ
 // to the hit; else to the RTL at $A543): the Invincibility cheat takes the
 // RTL. (Keeping the grace running ($0552) instead held up the airships' end:
@@ -1056,6 +1556,36 @@ constexpr uint32_t kAirshipDepartureObj = 0x27fc4c;
 // objects held all five slots at times, and the donut never fell (as the
 // 4:3 game's would): one of them gives way, as for a spawn.
 constexpr uint32_t kGameSlot = 0x27dc85;
+// Cannons and the like (slots $1A15-, X $1A35/$1A2D, run from $27:D850 by
+// type) fire only on the 4:3 screen: the cannon's X high byte against the
+// camera's (CMP $0210; LDA $1A2D,X; SBC $12; BNE skip), then a band of its
+// screen X's low byte. With the enemies active in full view the wide view's
+// range counts (Original Timing keeps 4:3's): a Bullet Bill cannon in 4-6's
+// right margin never fired. The game's own result stands on the 4:3 screen.
+struct CannonSite {
+  uint32_t hiPc;         // CMP $0210 (A = $1A35,X)
+  uint16_t hiPass;       // after the high byte's BNE
+  uint16_t bandPc;       // LDA $1A35,X starting the band (0: none)
+  uint16_t bandPass;     // after the band's branch
+  uint16_t skip;         // where both skip to
+  int16_t lo, hi;        // the band (screen X, 4:3)
+  bool carry;            // carry as the game passes the band
+};
+constexpr uint32_t kPuffShift = 0x279544, kPuffMade = 0x27db69, kPuffTest = 0x27c1f9, kPuffShown = 0x27c1fd,
+                   kPuffErase = 0x27c1c6, kPuffDrawn = 0x27c220;
+// (other puffs: at a block ($27:B81C, its X at $0529-A), at an object ($28:DCD2,
+// X its slot), at a special object ($27:C66A, Y the puff: its X's high byte
+// not known, left as it was)
+constexpr uint32_t kPuffBlock = 0x27b81c, kPuffObj = 0x28dcd2, kPuffSpecial = 0x27c66a;
+constexpr uint32_t kPuffPcs[] = {kPuffShift, kPuffMade, kPuffTest, kPuffDrawn, kPuffBlock, kPuffObj, kPuffSpecial};
+constexpr CannonSite kCannons[] = {
+    {0x27d8f5, 0xd8ff, 0xd8ff, 0xd90a, 0xd92c, 0, 240, false},   // types 07-14 (cannonballs, Bob-ombs, ...)
+    {0x27da72, 0xda7c, 0xda7c, 0xda8a, 0xdac4, 8, 224, true},    // 04
+    {0x27db8c, 0xdb96, 0xdb96, 0xdba1, 0xdbe3, 0, 240, false},   // 03
+    {0x27dbfa, 0xdc04, 0xdc0e, 0xdc1c, 0xdbe3, 16, 240, true},   // 01/02 Bullet / Missile Bill (timer set between)
+    {0x27d89a, 0xd8a4, 0xd8a4, 0xd8b2, 0xd8bc, 0, 0, false},     // 15 statue: the player 56-75 px left of it
+};
+
 // Bowser's castle's sprite palettes (Bowser's own, green: $3C:8A20 into
 // sprite palette 4) are loaded at $29:CBD2 only in World 8, in the castle's
 // tileset, and with the player's map position's screen ($7E3977 + player,
@@ -1067,6 +1597,8 @@ constexpr uint32_t kGameSlot = 0x27dc85;
 constexpr uint32_t kCastlePage = 0x29cbd6;
 // The level's frame: the player's update (JSL $23:BFA7 at $20:8F2F, back at $20:8F33).
 constexpr uint32_t kPlayerCall = 0x208f2f, kPlayerRet = 0x208f33;
+constexpr uint32_t kTimeUp = 0x23c309, kTimeOn = 0x23c324;  // (the player's update: the clock at 0, he dies of it ($BF 3); and past that)
+constexpr uint32_t kGoalPace = 0x20e916;  // (the goal's walk off: STA $8B, its speed $14)
 // Co-op's camera (see smb3coop.cpp): the horizontal scroll's code, its end,
 // and the screen edge's hold on the player after it.
 constexpr uint32_t kCamCode = 0x23d00a, kCamEnd = 0x23d093, kEdgeHold = 0x23d0c0;
@@ -1116,7 +1648,24 @@ constexpr uint32_t kTitleInput = 0x20b7ec, kTitleCursorY = 0x20b82d, kTitleStart
 // outside -16..271 (JSR $C3CE at $20:C56B, back at C56E). In the wide view they
 // came and went at its 4:3 edges: set off past the margin's edge instead, and
 // kept on until they're past the other.
-constexpr uint32_t kTitleKoopaSet = 0x20c544, kTitleKoopaCull = 0x20c56b, kTitleKoopaCullRet = 0x20c56e;
+// That test ($C3CE, its RTS at $C3F1) is the show's objects' too (the star,
+// the mushroom, the shells), X outside -48..271: all of them by it.
+constexpr uint32_t kTitleKoopaSet = 0x20c544, kTitleCull = 0x20c3ce, kTitleCullRet = 0x20c3f1;
+// The title's show (see titleShow): a player's drawing about to run and done
+// ($BBA9, $BBAC; X the player), an object's drawing with its X read next
+// ($C41C; X the object) and the object done ($C0FA), and the green shell
+// (object 5) gone off at the right and waiting to come in at the left: just
+// set so ($C316) and each frame of it ($C31A), drawing nothing (its drawing
+// at $C33E).
+constexpr uint32_t kTitlePlDraw = 0x20bba9, kTitlePlDrawn = 0x20bbac, kTitleObjDraw = 0x20c41c,
+                   kTitleObjDone = 0x20c0fa, kTitleWrapSet = 0x20c316, kTitleWrapWait = 0x20c31a,
+                   kTitleWrapDraw = 0x20c33e;
+// The ending: the player walks in to the Princess from X -20 ($20:C81F, just
+// set at C827), a pixel a frame till his X's low byte is $20 ($20:C863), only
+// his columns on the 4:3 screen drawn: in the wide view he came out of
+// nowhere, in the middle of the floor. He sets off as far past the margin's
+// edge instead. His drawing about to run and done ($C7E8, $C7EB).
+constexpr uint32_t kEndWalkSet = 0x20c827, kEndPlDraw = 0x20c7e8, kEndPlDrawn = 0x20c7eb;
 // The lives a game starts with, from the save (LDA $7FFB02; STA $0736, both players'): just past it.
 constexpr uint32_t kLivesSet = 0x2081be;
 // A special object's touch on the player ($27:D302): X by the low bytes only
@@ -1131,10 +1680,30 @@ constexpr uint32_t kBallHitX = 0x27ccd7, kBallMiss = 0x27cd25, kBallHurt = 0x27c
 // player's ($79), +4, < $10; past that, the hurt (JSL $27A4C6 at $EC97). In the wide view a player
 // 256 px right of one (screen X 336 against 80) was hurt by it.
 constexpr uint32_t kTankHitX = 0x28ec87, kTankMiss = 0x28ec9b;
+// A block's item: the block's bounce (slot 6 or 7, $29:9AA6) lets it out at
+// its end ($28:89B0): slot 5, its type from the block ($B8AD), the bounce's
+// X, 8 px below its Y, state 1 (to set itself up and rise). Its last store,
+// STA $0056,Y ($28:89F9, A its Y's high byte: a block with nothing in it
+// jumps past it). And collected ($28:8EB3, X the slot: each power-up's touch
+// ends there, the 1000 points and the slot cleared). Co-op's Double Items:
+// the item out of the block again once the first is taken (smb3coop.cpp).
+constexpr uint32_t kItemOut = 0x2889f9, kItemGot = 0x288eb3;
+// (... and a 1-up's own touch, $28:8CD4: LDA #$0D; JSL $278A94 (its 1UP); the
+// slot cleared. It wasn't doubled: the QA's matrix.)
+constexpr uint32_t kItemGot1Up = 0x288cd4;
 // The objects' touch test ($27:A31F): 8-bit boxes from the screen X's ($79,
 // the object's $7A,X) overlapped ($27:A45F), then (at $A36A) the 16-bit
 // distance checked; a miss is its RTS at $A31A.
 constexpr uint32_t kObjTouch = 0x27a36a, kObjTouchMiss = 0x27a31a;
+// The raccoon tail's hit ($27:A5F1): its box from the player's 8-bit screen X
+// ($79 + $B02D,Y into $02, 10 wide in $03) against the object's ($27:A413:
+// $7A,X into $00, its width $01), overlapped ($27:A45F), and nothing more. An
+// enemy 256 px right of the player, in a margin, was hit by his tail (4-3's
+// start: spinning killed a Koopa Paratroopa across the screen), and one just
+// across the 4:3 edge from him missed. Before the overlap test ($A626, its
+// JSL) the object's box X ($00) is set so that its 8-bit distance from the
+// tail's is the true one (the test takes $02 - $00 as signed).
+constexpr uint32_t kTailHit = 0x27a626;
 }  // namespace
 
 const Smb3Engine::ExtraLevel Smb3Engine::kExtraLevels[] = {
@@ -1192,7 +1761,10 @@ void Smb3Engine::markExec() {
     snes_.markExec(kSweepEnd | b, true);
     snes_.markExec(kSpawnCheck | b, true);
     snes_.markExec(kSpawnNoSlot | b, true);
+    snes_.markExec(kBlockGrab | b, true);
     snes_.markExec(kSpawned | b, true);
+    snes_.markExec(kCannonMade | b, true);
+    snes_.markExec(kCheepEvent | b, true);
     snes_.markExec(kSpawnMatch | b, true);
     snes_.markExec(kObjDeleted | b, true);
     snes_.markExec(kDeleteRange | b, true);
@@ -1202,6 +1774,8 @@ void Smb3Engine::markExec() {
     snes_.markExec(kShellOffscreen | b, true);
     snes_.markExec(kObjUpdate | b, true);
     snes_.markExec(kOamUpload | b, true);
+    snes_.markExec(kPoseStream | b, true);
+    for (uint32_t r : kPoseStreamRet) snes_.markExec(r | b, true);
     snes_.markExec(kObjUpdated | b, true);
     snes_.markExec(kObjDone | b, true);
     for (uint32_t g : kOffscreenGates) snes_.markExec(g | b, true);
@@ -1211,12 +1785,20 @@ void Smb3Engine::markExec() {
     snes_.markExec(kGoalStop | b, true);
     snes_.markExec(kGoalOn | b, true);
     snes_.markExec(kBassSwallow | b, true);
+    snes_.markExec(kPitView | b, true);
     snes_.markExec(kHurtGate | b, true);
     snes_.markExec(kLevelLookedUp | b, true);
     snes_.markExec(kGameSlot | b, true);
+    for (const CannonSite& c : kCannons) {
+      snes_.markExec(c.hiPc | b, true);
+      snes_.markExec((0x270000u | c.bandPc) | b, true);
+    }
+    for (uint32_t p : kPuffPcs) snes_.markExec(p | b, true);
     snes_.markExec(kCastlePage | b, true);
     snes_.markExec(kPlayerCall | b, true);
     snes_.markExec(kPlayerRet | b, true);
+    snes_.markExec(kGoalPace | b, true);
+    snes_.markExec(kTimeUp | b, true);
     snes_.markExec(kCamCode | b, true);
     snes_.markExec(kCamEnd | b, true);
     snes_.markExec(kEdgeHold | b, true);
@@ -1243,20 +1825,148 @@ void Smb3Engine::markExec() {
     snes_.markExec(kTitleCursorY | b, true);
     snes_.markExec(kTitleStart | b, true);
     snes_.markExec(kTitleKoopaSet | b, true);
-    snes_.markExec(kTitleKoopaCull | b, true);
+    for (uint32_t a : {kTitleCull, kTitlePlDraw, kTitlePlDrawn, kTitleObjDraw, kTitleObjDone, kTitleWrapSet, kTitleWrapWait,
+                       kEndWalkSet, kEndPlDraw, kEndPlDrawn})
+      snes_.markExec(a | b, true);
     snes_.markExec(kLivesSet | b, true);
     snes_.markExec(kSpecHitX | b, true);
     snes_.markExec(kBallHitX | b, true);
     snes_.markExec(kBallHurt | b, true);
     snes_.markExec(kTankHitX | b, true);
+    snes_.markExec(kItemOut | b, true);
+    snes_.markExec(kItemGot | b, true);
+    snes_.markExec(kItemGot1Up | b, true);
     snes_.markExec(kObjTouch | b, true);
+    snes_.markExec(kTailHit | b, true);
     snes_.markExec(kProjDone1 | b, true);
     snes_.markExec(kProjDone0 | b, true);
   }
 }
 
+// A cannon's puff of smoke as it fires ($27:DB4E): two of them ($1F9C-D, the
+// new one in the first, the old moved on by $27:9544), kept by screen X
+// ($1FA2) alone: one from a cannon in a margin came out a screen away, on
+// the 256 px (4-6's in the right margin, beside the bricks). (So too a
+// block's and an object's puffs: see kPuffBlock.) Its true screen
+// X kept here from its cannon's, moved with it as the scroll moves it
+// ($27:C1F3), its sprites ($27:C20E) put there, and off the wide view's
+// edges, not the 256 px's ($27:C1F9 erases it from $F0), it's erased.
+bool Smb3Engine::cannonPuff(uint32_t pc) {
+  CpuRegs& r = snes_.cpu.r;
+  if (pc == kPuffShift) {
+    puffRel_[1] = puffRel_[0];
+    puffKnown_ = (uint8_t)((puffKnown_ & 1) << 1);
+    return false;
+  }
+  if (!r.mf || !r.xf) return false;
+  const int a = r.a & 0xff, x = r.x & 0xff;
+  auto nearest = [](int low, int want) {
+    int rel = low;
+    while (want - rel > 128) rel += 256;
+    while (rel - want > 128) rel -= 256;
+    return rel;
+  };
+  if (pc == kPuffSpecial) {
+    if ((r.y & 0xff) < 2) puffKnown_ &= (uint8_t)~(1 << (r.y & 0xff));
+    return false;
+  }
+  if (pc == kPuffMade || pc == kPuffBlock || pc == kPuffObj) {
+    puffKnown_ &= (uint8_t)~1;
+    if (!gameplay_ || ext_ == 0 || vertical_) return false;
+    int px;  // (what it's made at: its X, and the puff's offset from it)
+    if (pc == kPuffMade) {
+      const int s = ram(0x009b);
+      if (s > 7) return false;
+      px = (ram(0x1a35 + s) | ram(0x1a2d + s) << 8) + 8;
+    } else if (pc == kPuffBlock) {
+      px = (ram(0x0529) | ram(0x052a) << 8) + 8;
+    } else {
+      if (x > 7) return false;
+      px = ram(0x005f + x) | ram(0x0044 + x) << 8;
+      if (ram(0x005f + x) < 8) px += 0x100;  // (its X just moved on 8 px, the high byte's carry still to come)
+    }
+    const int rel = (int16_t)(uint16_t)(px - (ram(0x0210) | ram(0x0012) << 8));
+    puffRel_[0] = (int16_t)nearest(a, rel);
+    puffKnown_ |= 1;
+    return false;
+  }
+  if (x > 1 || !(puffKnown_ & (1 << x))) return false;
+  if (pc == kPuffTest) {
+    puffRel_[x] = (int16_t)nearest(a, puffRel_[x]);
+    const int rel = puffRel_[x];
+    if (rel >= 0 && rel < 256 && a < 0xf0) return false;  // (as it was)
+    const bool onView = ext_ > 0 && rel >= -extL_ - 16 && rel < 256 + extR_;
+    if (!onView) puffKnown_ &= (uint8_t)~(1 << x);
+    r.pc = onView ? (kPuffShown & 0xffff) : (kPuffErase & 0xffff);
+    return true;
+  }
+  // (kPuffDrawn: its four sprites written, two columns 8 px apart)
+  const int i = (r.y & 0xff) >> 2;
+  if (i > 124) return false;
+  for (int k = 0; k < 4; k++) {
+    oamX_[i + k] = (int16_t)(puffRel_[x] + (k & 1) * 8);
+    oamXSet_[i + k] = true;
+  }
+  return false;
+}
+
+// A cannon's on-screen tests (see kCannons).
+bool Smb3Engine::cannonGate(uint32_t pc) {
+  if (!gameplay_ || ext_ == 0 || vertical_ || !active_) return false;
+  CpuRegs& r = snes_.cpu.r;
+  if (!r.mf || !r.xf) return false;
+  const int x = r.x & 0xff;
+  if (x > 7) return false;
+  const int cx = ram(0x1a35 + x) | ram(0x1a2d + x) << 8;
+  const int rel = (int16_t)(uint16_t)(cx - (ram(0x0210) | ram(0x0012) << 8));
+  if (rel >= 0 && rel < 256) return false;  // (the game's own)
+  for (const CannonSite& c : kCannons) {
+    if (pc == c.hiPc) {
+      if (rel < -extL_ - 32 || rel >= 256 + extR_ + 32) return false;  // (it skips)
+      r.pc = c.hiPass;
+      return true;
+    }
+    if (pc != (0x270000u | c.bandPc)) continue;
+    bool pass;
+    if (c.hi == 0) {  // (the statue: by true distance, not its low byte)
+      const int d = cx - (ram(0x005e) | ram(0x0043) << 8);
+      pass = rel >= -extL_ && rel < 256 + extR_ && d >= 0x38 && d < 0x4c;
+    } else {
+      pass = rel >= c.lo - extL_ && rel < c.hi + extR_;
+    }
+    r.pc = pass ? c.bandPass : c.skip;
+    r.c = pass ? c.carry : r.c;
+    return true;
+  }
+  return false;
+}
+
 bool Smb3Engine::onExec(uint32_t pc) {
   pc &= 0x7fffff;
+  if (pc == kPoseStream) {
+    poseStreamBefore();
+    return false;
+  }
+  if (poseSwapped_ && std::find(std::begin(kPoseStreamRet), std::end(kPoseStreamRet), pc) != std::end(kPoseStreamRet)) {
+    poseStreamAfter();
+    return false;
+  }
+  if (pc == kTimeUp) {
+    // (Co-op: time up is for both, in the game's player's turn (no turn of
+    // the other's follows). In the other's it's a room without a clock whose
+    // object hasn't said so yet ($05F3, Toad's, in its first frame): both
+    // running behind 1-3's scenery to the whistle's house, the second died
+    // as they came in, a life gone.)
+    if (coopTurn_ != 1) return false;
+    snes_.cpu.r.pc = (uint16_t)kTimeOn;
+    return true;
+  }
+  if (pc == kGoalPace) {
+    // (co-op: the other, behind the one who took the card: at a run, off the
+    // view with him, see goalWaits)
+    if (coopTurn_ == 1 && goalBehind() > 24) snes_.cpu.r.a = (snes_.cpu.r.a & 0xff00) | 0x28;
+    return false;
+  }
   if (pc == kPlayerCall || pc == kPlayerRet) {
     inPlayer_ = pc == kPlayerCall;
     if (pc == kPlayerCall && coopTurn_ == 0) coopPadSwap();
@@ -1292,6 +2002,24 @@ bool Smb3Engine::onExec(uint32_t pc) {
     snes_.cpu.r.c = false;
     snes_.cpu.r.pc = (uint16_t)kObjTouchMiss;  // (its RTS: no touch)
     return true;
+  }
+  if (pc == kItemOut || pc == kItemGot || pc == kItemGot1Up) return doubleItem(pc != kItemOut);
+  if (pc == kTailHit) {
+    // (as kObjTouch: only in the wide view or co-op; the game's own result
+    // where both are on the 4:3 screen with their screen X's up to date)
+    if (extL_ == 0 && extR_ == 0 && !coop_) return false;
+    const int x = snes_.cpu.r.x & 0xff, cam = ram(0x0210) | ram(0x0211) << 8;
+    if (x > 7) return false;
+    const int objRel = (ram(0x005f + x) | ram(0x0044 + x) << 8) - cam;
+    const int plRel = (ram(0x005e) | ram(0x0043) << 8) - cam;
+    auto near8 = [](int rel, int v) { return std::abs(((rel - v + 128) & 255) - 128) <= 8; };
+    if (objRel >= 0 && objRel < 256 && plRel >= 0 && plRel < 256 && near8(objRel, ram(0x007a + x)) &&
+        near8(plRel, ram(0x0079)))
+      return false;
+    const int tail = plRel + (int8_t)(ram(0x0002) - ram(0x0079)), ob = objRel + (int8_t)(ram(0x0000) - ram(0x007a + x));
+    const int d = std::clamp(tail - ob, -127, 127);  // (127 either way: well past any box, a miss)
+    snes_.wram[0x0000] = (uint8_t)(ram(0x0002) - d);
+    return false;
   }
   if (pc == kTankHitX) {
     if (extL_ == 0 && extR_ == 0 && !coop_) return false;
@@ -1354,11 +2082,18 @@ bool Smb3Engine::onExec(uint32_t pc) {
     snes_.cpu.r.pc = 0xa8e8;
     return true;
   }
-  if (pc == kTitleKoopaSet || pc == kTitleKoopaCull) {
+  if (pc == kTitlePlDraw || pc == kTitlePlDrawn || pc == kTitleObjDraw || pc == kTitleObjDone || pc == kTitleWrapSet ||
+      pc == kTitleWrapWait)
+    return titleShow(pc);
+  if (pc == kEndWalkSet || pc == kEndPlDraw || pc == kEndPlDrawn) {
+    endWalk(pc);
+    return false;
+  }
+  if (pc == kTitleKoopaSet || pc == kTitleCull) {
     // (the margin as the title is shown: see SmasGame's picture screens; up
     // to 112, so -(m + 16) stays left of the PPU's split of the 9-bit X)
     const int m = atTitle() ? std::min(want_, 112) : 0;
-    const int k = snes_.cpu.r.x & 3;
+    const int k = snes_.cpu.r.x & 7;
     if (m <= 0) return false;
     if (pc == kTitleKoopaSet) {
       const int x = -(m + 16);
@@ -1368,7 +2103,7 @@ bool Smb3Engine::onExec(uint32_t pc) {
     }
     const int x = (int16_t)(snes_.wram[0x45 + k] << 8 | snes_.wram[0x55 + k]);
     if (x < -(m + 16) || x >= 256 + m) return false;  // (gone: the game's test takes it away)
-    snes_.cpu.r.pc = kTitleKoopaCullRet & 0xffff;
+    snes_.cpu.r.pc = kTitleCullRet & 0xffff;
     return true;
   }
   if (pc == kProjUpdate) {
@@ -1396,9 +2131,17 @@ bool Smb3Engine::onExec(uint32_t pc) {
     coopObjAfter();
     return false;
   }
+  if (pc == kPitView) {
+    // (swallowed by Boss Bass: dead, whichever brother it is)
+    if (coop_ && inPlayer_ && coopSwallowed((int16_t)(ram(0x0070) | ram(0x0055) << 8))) {
+      snes_.cpu.r.pc = 0xc2dd;
+      return true;
+    }
+    return false;
+  }
   if (pc == kPitTest) {
     if (coop_ && inPlayer_ && coopRests(coopTurn_)) {  // (resting where the other stood: below the view, not fallen)
-      snes_.cpu.r.pc = 0xc2f0;
+      snes_.cpu.r.pc = coopFallen(coopTurn_) ? 0xc2dd : 0xc2f0;  // (... in a pit: the death, just past the test)
       return true;
     }
     return false;
@@ -1431,6 +2174,7 @@ bool Smb3Engine::onExec(uint32_t pc) {
   }
   if (pc == kSweepStart) {
     areaStamp_++;  // (co-op: Luigi joins Mario in it)
+    goalTaken_ = goalSwapDue_ = false;
     // A new area: nothing parked or latched carries over into it (1-4's goal
     // area kept the auto-scroll view's offset).
     wallsStale_ = true;
@@ -1456,16 +2200,32 @@ bool Smb3Engine::onExec(uint32_t pc) {
     catchUpSpawn();
   } else if (pc == kSpawnNoSlot) {
     spawnFailed();
+  } else if (pc == kBlockGrab) {
+    bool full = active_ && ext_ > 0;
+    for (int s = 0; s <= 4 && full; s++) full = ram(0x0661 + s) != 0;
+    if (full && !evictOptional()) evictUnseen();
   } else if (pc == kSpawned) {
-    if ((snes_.cpu.r.x & 0xff) <= 4) spawnerMade_ |= (uint8_t)(1 << (snes_.cpu.r.x & 0xff));
+    if ((snes_.cpu.r.x & 0xff) <= 4) {
+      spawnerMade_ |= (uint8_t)(1 << (snes_.cpu.r.x & 0xff));
+      // (The slot was empty: one freed for it this very frame, see evict, was
+      // taken for the object before it, and this one not held to its time.)
+      prevState_[snes_.cpu.r.x & 0xff] = 0;
+      deleteRange_[snes_.cpu.r.x & 0xff] = -1;
+    }
+    swimIn();
     spawnedOne();
+  } else if (pc == kCheepEvent) {
+    return cheepEvent();
+  } else if (pc == kCannonMade) {
+    if (ram(0x1a3d) < 0x30) beatOwed_[ram(0x1a3d)] = 1, beatWait_ = 12;  // (see cannonBeats)
   } else if (pc == kSpawnMatch) {
     return holdControl();
   } else if (pc == kObjDeleted) {
     objectDeleted();
   } else if (pc == kDeleteRange) {
     int slot = snes_.cpu.r.x & 0xff;
-    if (slot <= 4) deleteRange_[slot] = (int8_t)(snes_.cpu.r.a & 0xff);
+    const int range = snes_.cpu.r.a & 0xff;
+    if (slot <= 4) deleteRange_[slot] = (int8_t)(range == 0 || range == 4 ? range : 2);
   } else if (pc == kAutoscrollBounds) {
     return autoscrollBounds();
   } else if (pc == kEdgeDeath) {
@@ -1556,6 +2316,7 @@ bool Smb3Engine::onExec(uint32_t pc) {
     coopPlatBefore();
     return false;
   } else if (pc == kObjUpdated) {
+    seenBack();
     if (coopPlatAfter()) return true;
     holdAfter();
   } else if (pc == kObjDone) {
@@ -1565,6 +2326,7 @@ bool Smb3Engine::onExec(uint32_t pc) {
   } else if (std::find(std::begin(kViewGates), std::end(kViewGates), pc) != std::end(kViewGates)) {
     return viewGate(pc);
   } else if (pc == kGoalHide) {
+    goalTaken();
     goalWalk();
   } else if (pc == kGoalStop) {
     return goalStop(false);
@@ -1574,15 +2336,30 @@ bool Smb3Engine::onExec(uint32_t pc) {
     int obj = ram(0x0031) | ram(0x0032) << 8 | ram(0x0033) << 16;
     if (ram(0x0727) == 7 && (obj == 0x27fb7d || obj == 0x27fbbb))  // (the castle's two areas' objects)
       snes_.cpu.r.a = (snes_.cpu.r.a & 0xff00) | 3;
+  } else if ((pc >> 16) == 0x27 && (pc & 0xffff) >= 0xd89a && (pc & 0xffff) <= 0xdc0e && cannonGate(pc)) {
+    return true;
+  } else if (std::find(std::begin(kPuffPcs), std::end(kPuffPcs), pc) != std::end(kPuffPcs)) {
+    return cannonPuff(pc);
   } else if (pc == kGameSlot) {
     bool full = true;
     for (int s = 0; s <= 4 && full; s++) full = ram(0x0661 + s) != 0;
     if (full && gameplay_ && ext_ > 0) evictOptional();
-  } else if (pc == kHurtGate && (noDamage_ || coopIdleSafe())) {
+  } else if (pc == kHurtGate && noDamage_) {
     snes_.cpu.r.pc = 0xa543;  // (not hurt)
     return true;
-  } else if (pc == kBassSwallow && (noDamage_ || coopIdleSafe())) {
+  } else if (pc == kBassSwallow && noDamage_) {
     snes_.cpu.r.pc = 0xc702;  // (not swallowed: as with the star)
+    return true;
+  } else if (pc == kBassSwallow && coop_ && gameplay_ && !(ram(0x0553) | ram(0x00BF) | ram(0x0587))) {
+    // (Co-op: the game keeps him hidden, everything stopped ($0556), till the
+    // fish has gone down, then has whoever it meets by then fall in a pit.
+    // With two that could be the other one, or no one: the one swallowed was
+    // never seen again, the level stopped for good. Hidden as the game does,
+    // but his death at once, in his own next turn (see kPitView); the fish
+    // holds no one.)
+    snes_.wram[0x0055] = 8;
+    snes_.wram[0x0583] = 8;
+    snes_.cpu.r.pc = 0xc6fe;
     return true;
   } else if (pc == kGoalHideStore) {
     // (one the wide view shows: not hidden)
@@ -1640,7 +2417,9 @@ void Smb3Engine::currentSplit(int* l, int* r) const {
 // the fortress boss rooms), however the game's camera wanders in it. A room's
 // own frame at the level's end (2-1's first pipe room) has the far wall
 // carried on past it too.
-void Smb3Engine::findWallsIn() {
+// `ahead`: only the wall in that column, right of the player, carried on (see
+// bossWall).
+void Smb3Engine::findWallsIn(int ahead) {
   beyond_[0] = beyond_[1] = Beyond{};
   boxed_ = false;
   if (!gameplay_ || vertical_ || onePage_ || ext_ == 0 || autoL_ >= 0) return;
@@ -1732,15 +2511,33 @@ void Smb3Engine::findWallsIn() {
       if (side ? b >= last : a <= 0) break;  // (to the level's end: past it is as past any end)
       // the run of its columns that repeats inside it (its faces, a room's
       // frame, at its edges)
+      // (In a room whose floor has a scroll of its own (NMI mode $A0), what is
+      // over it going up and down, the floor is in view whatever the camera
+      // says: the World 2 fortress's spikes. As they came down its rows left
+      // the camera's, the wall's inside then repeated by the column: its
+      // blocks lost their joint and the floor came out in slivers.)
+      const int rEnd = splitFloor_ ? kFillRows - 1 : r1;
       int p = 0;
       for (int q = 1; q <= 4 && !p && 2 * q <= b - a - 1; q++) {
         bool rep = true;
         for (int k = a + 1; k + q <= b - 1 && rep; k++)
-          for (int row = r0; row <= r1 && rep; row++) rep = meta(k, row) == meta(k + q, row);
+          for (int row = r0; row <= rEnd && rep; row++) rep = meta(k, row) == meta(k + q, row);
         if (rep) p = q;
       }
       Beyond& z = beyond_[side];
       z.on = true;
+      // (... and that floor, going on under the wall in blocks of its own
+      // width, 6 there, the wall's 8, carries on as it repeats, not as the wall.)
+      for (int row = kFillRows - 1; splitFloor_ && row >= 0 && hardTile(meta(c - d, row)); row--)
+        for (int q = 1; q <= 8 && !z.bandP[row]; q++) {
+          bool rep = true;
+          const int lo = side ? a - 2 * q : a, hi = side ? b : b + 2 * q;
+          for (int k = lo; k + q <= hi && rep; k++) rep = k >= 0 && k + q <= last && meta(k, row) == meta(k + q, row);
+          if (rep) {
+            z.bandP[row] = (int8_t)q;
+            z.bandS[row] = (int16_t)(side ? b - q + 1 : a);
+          }
+        }
       // (from its far face, if it has one: the next room's frame; none
       // inside: the whole of it, one big block with its outline, repeated)
       z.from = p ? (side ? b * 16 : (a + 1) * 16) : side ? (b + 1) * 16 : a * 16;
@@ -1799,6 +2596,8 @@ void Smb3Engine::findWallsIn() {
       heldCol[side] = c;
     }
   }
+  // (... and before he holds it: see bossWall)
+  if (ahead > pc && ahead < last && !beyond_[1].on && solid(ahead) && deep(ahead) && !solid(ahead + 1)) heldCol[1] = ahead;
   bool heldWall = heldCol[0] >= 0 || heldCol[1] >= 0;
   if (heldWall) {  // (the material from about the screen)
     l = heldCol[0] >= 0 ? heldCol[0] : heldCol[1] - 17;
@@ -1914,6 +2713,23 @@ void Smb3Engine::findWallsIn() {
   }
 }
 
+// Boom-Boom ($4A-$4C) holds the screen ($1EB8) once the camera is on the one
+// he is on in the level's list ($28:D901: its low byte under 7, then 0): it
+// never goes past that. So a wall in that screen's last column is the end of
+// his room from the way in, not only once held: the hall past the W7
+// fortress's, one column thick, showed until then, the wall coming in as the
+// camera stopped. (The others' are thick, or at the level's end.)
+int Smb3Engine::bossWall() const {
+  if (!gameplay_ || vertical_ || ram(0x1eb8) != 0) return -1;
+  int cam = ram(0x0210) | ram(0x0211) << 8;
+  for (int i = 0; i < 48 && ram(0x1b41 + 3 * i) != 0xff; i++) {
+    int id = ram(0x1b41 + 3 * i), c = ram(0x1b42 + 3 * i) | 15;
+    if (id < 0x4a || id > 0x4c) continue;
+    if (cam <= (c - 15) * 16 && c * 16 < cam + 256 + 2 * ext_ + 16) return c;  // (in view, or about to be)
+  }
+  return -1;
+}
+
 // What the walls hide is only what the game's own screen doesn't show: a
 // wall it can show past, the player in the room (its camera keeps him 112 px
 // from its left edge, 128 from its right, at most; the level's ends hold it),
@@ -1963,6 +2779,13 @@ void Smb3Engine::findWalls() {
     boxed_ = false;
   }
   if (thinCancel) boxed_ = false;
+  if (int c = bossWall(); c >= 0 && !beyond_[1].on && !boxed_) {
+    const Beyond left = beyond_[0];
+    findWallsIn(c);
+    beyond_[0] = left;
+    if (beyond_[1].on && beyond_[1].show != c * 16) beyond_[1] = Beyond{};
+    boxed_ = false;
+  }
 }
 
 void Smb3Engine::startFrameView(Ppu& ppu) {
@@ -1984,7 +2807,10 @@ void Smb3Engine::startFrameView(Ppu& ppu) {
     int width = (ram(0x0022) + 1) * 256;
     endPiece_ = camS < 0 || camS + 256 > width;
     for (int side = 0; side < 2; side++) {
-      if (side ? camS + 256 < width - 16 : camS > 0) continue;
+      // (The first column is in the game's own 256 px until the camera is a
+      // whole block past it: 1-4, the auto-scroll just started, showed its
+      // floor's end piece at the 4:3 edge for the first 3 px.)
+      if (side ? camS + 256 < width - 16 : camS >= 16) continue;
       for (int row = 0; row < kFillRows; row++) endPiece_ |= carriesEnd(side, row);
     }
   }
@@ -2136,9 +2962,18 @@ void Smb3Engine::startFrameView(Ppu& ppu) {
         // (A frame drawn only in the edge column (the coin rooms' border):
         // the pattern from inside it; from the edge, the border came out
         // every 4 columns.)
+        // (Over the rows in view with this one: a row off the screen as the
+        // room is entered, over the nearest screen that has it. World 7's
+        // chest rooms are entered at the top, the long pipe along the floor
+        // out of view: no other pipe's end on screen, its own was taken for a
+        // frame and came out in every column. A room found walled in, 1-3's
+        // coin room, is so all the way up: its wallpaper came out beyond.)
+        int f0 = r0, f1 = r1;
+        if (wallFill[side] < 0 && row > r1) f0 += row - r1, f1 = row;
+        if (wallFill[side] < 0 && row < r0) f1 -= r0 - row, f0 = row;
         int edge = meta(side ? 15 : 0, row);
         bool frame = true;
-        for (int r = r0; r <= r1 && frame; r++)
+        for (int r = f0; r <= f1 && frame; r++)
           for (int c = 1; c < 15 && frame; c++) frame = meta(c, r) != edge;
         pr.a = side ? (frame ? 14 : 15) : (frame ? 1 : 0);
         // (A frame of a solid tile (the coin rooms' checked walls): the
@@ -2148,6 +2983,14 @@ void Smb3Engine::startFrameView(Ppu& ppu) {
         // stripes, 2-6's); and round a pipe through it, 1-3's way in.)
         if ((frame && (hardTile(edge) || standTile(edge))) || (isPipe(edge) && wallFill[side] >= 0)) {
           pr.tile = wallFill[side] >= 0 ? wallFill[side] : edge;
+          continue;
+        }
+        // (A pipe's end at the edge, its body inside (World 7's piranha plant
+        // levels' chest rooms: the long pipe along the floor): the pipe ends
+        // there, the room's wall or sky past it. As a pattern from the edge,
+        // its end piece came out every third column.)
+        if (!frame && isPipe(edge) && meta(side ? 14 : 1, row) != edge) {
+          pr.tile = fill;
           continue;
         }
         for (int p = 1; p <= 4 && !pr.p; p++) {
@@ -2182,6 +3025,10 @@ void Smb3Engine::startFrameView(Ppu& ppu) {
         }
       }
   }
+  // (its floor's end pieces, in the game's own 256 px: see carriesPiece)
+  if (pieceOpen_)
+    for (int side = 0; side < 2; side++)
+      for (int row = 0; row < kFillRows; row++) endPiece_ |= carriesPiece(side, row);
   // Bowser's room, at the castle's end, open there (no wall at the end
   // column, its door at the top of the steps; from the way in, not only once
   // he holds the screen ($1EB8), or the wall came in then): past the end,
@@ -2210,6 +3057,13 @@ void Smb3Engine::startFrameView(Ppu& ppu) {
   goalMsg_ = false;
   if (gameplay_ && (ram(0x0208) & 4) && ram(0x02bf) == 0 && ppu.bgHofs(2) == 0 && (ppu.bgVofs(2) & 0xff) == 0xff)
     for (int s = 5; s <= 7; s++) goalMsg_ |= ram(0x0671 + s) == 0x41;
+  // A one-screen room's message box (the King's room, Toad's words) is on BG3
+  // too, written to the map's second screen and scrolled there. A level
+  // played before can leave BG3's map 32 tiles wide ($2109: 1-1, its map two
+  // screens tall), which the world map and these rooms keep: the box came
+  // round again in both margins, as it was typed. With no layer effect
+  // ($02BF = 0) BG3 holds nothing else there, so the margins are blank.
+  if (gameplay_ && setPiece_ && (ram(0x0208) & 4) && ram(0x02bf) == 0) goalMsg_ = true;
   {
     // (A room found or left while the camera walks: the view glides there,
     // as after auto-scroll; after a jump or in the dark it is there at once.)
@@ -2801,22 +3655,117 @@ void Smb3Engine::planFill() {
               if (tileMeta((c >> 4) * 0x1b0 + rr * 16 + (c & 15)) == t &&
                   tileMeta(((c + 1) >> 4) * 0x1b0 + rr * 16 + ((c + 1) & 15)) == t)
                 p = 1;
+          // (or the other way round: its end piece, then the inside, the
+          // inside a tile that lies next to itself in the level: the inside
+          // carried on, its end column drawn as it too (see carriesEnd). As a
+          // pair, the end piece's dark edge came every 32 px: 5-3's start, its
+          // floor under the studded wall.)
+          const int in = meta(row, 1);
+          bool inside = false;
+          for (int c = 0; c < last && !p && !inside; c++)
+            for (int rr = 0; rr < kFillRows && !inside; rr++)
+              if (tileMeta((c >> 4) * 0x1b0 + rr * 16 + (c & 15)) == in &&
+                  tileMeta(((c + 1) >> 4) * 0x1b0 + rr * 16 + ((c + 1) & 15)) == in)
+                inside = true;
+          if (!p && inside) {
+            fill_[side][row] = FillRow{1, 1};
+            continue;
+          }
         }
         fill_[side][row] = FillRow{(int8_t)(p ? p : r), 0, -1, true};
+      }
+    // (A row with no repeat of its own, its run taken whole, that starts as a
+    // row of the wall does, the same end piece and the same block edge as one
+    // whose blocks repeat: those blocks (7-2's last pipe room: its wall's
+    // lowest block on the floor, the run going on into the floor's next block,
+    // 8 wide, left a piece of a block past each)
+    if (fullWall && !mid.p)
+      for (int row = top; row <= bottom; row++) {
+        FillRow& f = fill_[side][row];
+        if (f.p < 5 || f.tile >= 0 || f.o != 0) continue;
+        for (int rr = top; rr <= bottom; rr++) {
+          const FillRow& g = fill_[side][rr];
+          const int q = g.p;
+          if (rr == row || q < 2 || q >= f.p || g.tile >= 0 || g.o != 0) continue;
+          if (meta(row, 0) == meta(rr, 0) && meta(row, q - 1) == meta(rr, q - 1) && meta(row, q) != meta(rr, q - 1)) {
+            f.p = (int8_t)q;
+            break;
+          }
+        }
       }
     // A cliff at the end: its end column solid from the ground up, with open
     // space next to it inside the level (a single column, its face) for 3
     // rows or more above the ground. Beyond it is more of that ground, from
     // its top down: mirrored, the face came out as a thin wall with the level
     // turned round past it (2-2's end).
+    bool blockEdge = false;  // (its end column a big block's near edge)
     {
       int run0 = kFillRows;
       while (run0 > 0 && hardTile(meta(run0 - 1, 0))) run0--;
       bool face = run0 + 3 <= bottom + 1;
       for (int row = run0; row < run0 + 3 && face; row++) face = !hardTile(meta(row, 1));
       int ground = meta(kFillRows - 1, 0);
-      if (face && hardTile(ground))
-        for (int row = run0; row < kFillRows; row++) fill_[side][row] = FillRow{0, 0, (int16_t)ground};
+      // (Or a wall of blocks standing on a floor at the end, a column of one
+      // block 3 or more high, the floor under it going on inside the level
+      // (1-4's end: its wood blocks on its log floor): more of those blocks,
+      // the floor going on under them, its inside without its end piece. As
+      // ground, the floor's end piece was repeated up the wall, its corners
+      // open to the sky behind.)
+      // (Bricks beside it, high up, are as good as open: the player breaks
+      // them. 2-4's start, its wood blocks were mirrored about, a post, and
+      // became a wall as the last of its bricks went.)
+      int t = meta(run0, 0), h = 0;
+      while (run0 + h < kFillRows && meta(run0 + h, 0) == t) h++;
+      int bare = 0;
+      bool bricks = !face;
+      for (int row = run0; row < run0 + h && bricks; row++) {
+        const int b = meta(row, 1);
+        bricks = !hardTile(b) || (b != t && (isItem(b) || isSpent(b)));
+        bare += !hardTile(b);
+      }
+      bricks = bricks && bare >= 3;
+      bool blocks = (face || bricks) && h >= 3 && run0 + h < kFillRows;
+      for (int row = run0 + h; row < kFillRows && blocks; row++)
+        blocks = meta(row, 0) != t && hardTile(meta(row, 1)) && meta(row, 1) != t;
+      if (blocks) {
+        for (int row = run0; row < run0 + h; row++) fill_[side][row] = FillRow{0, 0, (int16_t)t, true};
+        for (int row = run0 + h; row < kFillRows; row++) fill_[side][row] = FillRow{1, 1};  // (its inside, its end column too: see carriesEnd)
+      } else if (face && hardTile(ground)) {
+        // (Its end column may be the near edge of a big block, the level
+        // stopping inside it: past it is the block's inside, on each row the
+        // tile that follows that edge elsewhere in the level and lies next to
+        // itself. 3-1's end, its big stones' left edge repeated, came out as
+        // rows of small squares.)
+        auto inside = [&](int e) {
+          std::map<int, int> next;
+          const int d = side ? 1 : -1;
+          for (int c = 1; c < last; c++)
+            for (int row = 0; row < kFillRows; row++) {
+              auto at = [&](int cc) { return tileMeta((cc >> 4) * 0x1b0 + row * 16 + (cc & 15)); };
+              if (at(c) != e) continue;
+              const int n = at(c + d);
+              if (n != e && c + 2 * d >= 0 && c + 2 * d <= last && at(c + 2 * d) == n && standTile(n)) next[n]++;
+            }
+          int in = -1, most = 1;
+          for (auto& kv : next)
+            if (kv.second > most) in = kv.first, most = kv.second;
+          return in;
+        };
+        const bool edge = blockEdge = meta(kFillRows - 2, 0) == ground && inside(ground) >= 0;
+        for (int row = run0; row < kFillRows; row++) {
+          const int in = edge ? inside(meta(row, 0)) : -1;
+          fill_[side][row] = FillRow{0, 0, (int16_t)(in >= 0 ? in : ground)};
+        }
+        // (and over it a wall of one block, two thick, from the top down,
+        // that stops short of it: 3-1's wood blocks, its exit pipe beside
+        // them. The wall goes on past the end, down to the ground, where the
+        // player is stopped; left out, it stood in the water, a post.)
+        const int w = meta(0, 0);
+        int hang = 0;
+        while (hang < run0 && meta(hang, 0) == w && meta(hang, 1) == w) hang++;
+        if (edge && hardTile(w) && !isPipe(w) && hang >= 3 && hang < run0)
+          for (int row = 0; row < run0; row++) fill_[side][row] = FillRow{0, 0, (int16_t)w, true};
+      }
     }
     // An airship's (or a tank's, the battleship's) stern: past it is the sky
     // (the ground below, a band, carries on). Turned round, a second stern
@@ -2896,8 +3845,9 @@ void Smb3Engine::planFill() {
     // top, where the player comes out): carried on as bricks to the bottom,
     // its top row's battlements as they alternate. (Its bricks taken for
     // blocks, past the end only its rows of nothing but them went on, a
-    // ledge two bricks deep.)
-    if (!fullWall && isItem(meta(kFillRows - 1, 0)) && hardTile(meta(kFillRows - 1, 0))) {
+    // ledge two bricks deep.) (Not a big block's edge, 3-1's stone: its tile is
+    // in the bricks' range.)
+    if (!fullWall && !blockEdge && isItem(meta(kFillRows - 1, 0)) && hardTile(meta(kFillRows - 1, 0))) {
       int t = meta(kFillRows - 1, 0), r = kFillRows - 1;
       while (r > 0 && meta(r - 1, 0) == t) r--;
       if (kFillRows - r >= 4) {
@@ -2951,14 +3901,28 @@ void Smb3Engine::planFill() {
         int c0 = a;
         while (c0 > 0 && across(c0 - 1)) c0--;
         int run = a - c0, p = 0;
+        // (as they repeat over the wall's own columns, solid in all its rows:
+        // across the whole width, blocks set a row lower further in (World 6's
+        // second fortress, its ice blocks two rows tall) gave no repeat, the
+        // run's 7 rows taken whole, and the wall's blocks came half a block out)
+        int w = 2;
+        for (bool all = true; w < kFillCols && all; w += all) {
+          for (int row = a; row <= b && all; row++) all = hardTile(meta(row, w));
+          if (!all) break;
+        }
         for (int q = 1; q <= 4 && !p && 2 * q <= run; q++) {
           bool rep = true;
           for (int i = c0; i + q < a && rep; i++)
-            for (int k = 0; k < kFillCols && rep; k++) rep = meta(i, k) == meta(i + q, k);
+            for (int k = 0; k < w && rep; k++) rep = meta(i, k) == meta(i + q, k);
           if (rep) p = q;
         }
         if (!p) p = run;
-        if (run >= 4 && b - a + 1 >= 2)  // (a mass of blocks above, not a ceiling's row or two: 2-5's start)
+        // (a mass of blocks above, not a ceiling's row or two: 2-5's start; and
+        // a pillar, two or three thick: a wall thicker than that carries on
+        // as its own rows have it, its blocks whole (7-2's last pipe room:
+        // its wall of big blocks, six wide, came out as the thin blocks and
+        // pipes above it))
+        if (run >= 4 && b - a + 1 >= 2 && w <= 3)
           for (int row = a; row <= b; row++) fill_[side][row].from = (int8_t)(a - p + (row - a) % p);
         r = b + 1;
       }
@@ -2975,6 +3939,53 @@ void Smb3Engine::planFill() {
       for (int row = top; row < bottom; row++)
         if (!fill_[side][row].p && fill_[side][row].tile < 0 && !fill_[side][row].wall) fill_[side][row].open = true;
     }
+    // Under a top carried on as its inside, the rows of the same platform, its
+    // end piece then its inside, carry on as their inside too (its end column
+    // drawn as it, see carriesEnd). Mirrored, the end piece's outline met its
+    // own reflection at the edge, a dark seam down the platform (7-4's water
+    // area start: its stone ledge).
+    for (int row = 1; row < kFillRows; row++) {
+      FillRow& f = fill_[side][row];
+      const FillRow& u = fill_[side][row - 1];
+      if (f.p || f.tile >= 0 || f.wall || f.from >= 0 || u.p != 1 || u.o != 1 || u.tile >= 0) continue;
+      const int e = meta(row, 0), t = meta(row, 1);
+      if (e == t || meta(row, 2) != t || meta(row, 3) != t) continue;
+      // (not the open space, nor coins or blocks; the top above its first
+      // column a floor's, to stand on: the platform's own body, its end piece
+      // and inside alike solid or not)
+      const int open = (int)(std::max_element(std::begin(metaCount_), std::end(metaCount_)) - std::begin(metaCount_));
+      if (e == open || t == open || isItem(e) || isItem(t)) continue;
+      int top0 = row - 1;  // (up the body's rows already carried on, to its top)
+      while (top0 > 0 && meta(top0, 0) == e && fill_[side][top0].p == 1 && fill_[side][top0].o == 1) top0--;
+      if (meta(top0, 0) == e || (!standTile(meta(top0, 0)) && !standTile(meta(top0, 1)))) continue;
+      f = FillRow{1, 1};
+      f.body = true;  // (its end piece solid, its inside drawn only: 7-4's ledge)
+    }
+    // A platform on posts from the very end (3-6's start: its end piece in the
+    // first column, where the 4:3 view, starting 23 px in, never showed it):
+    // the platform alone carries on, its end column drawn as its inside (see
+    // carriesEnd); not the bushes on it nor its posts. Mirrored, it was a
+    // second platform, a gap between the two.
+    if (!fullWall && !boxed_ && !beyond_[side].on) {
+      auto open = [&](int row) { return !hardTile(meta(row, 0)) && !standTile(meta(row, 0)); };
+      auto deck = [&](int row) {
+        const int e = meta(row, 0), t = meta(row, 1);
+        const FillRow& f = fill_[side][row];
+        if (e == t || !hardTile(e) || !hardTile(t) || isItem(e) || isItem(t) || isPipe(e) || isPipe(t)) return false;
+        for (int k = 2; k < 6; k++)
+          if (meta(row, k) != t) return false;
+        return !f.p && f.tile < 0 && !f.wall && f.from < 0;
+      };
+      int r0 = 1;
+      while (r0 < kFillRows && !(open(r0 - 1) && deck(r0))) r0++;
+      int r1 = r0;
+      while (r1 < kFillRows && deck(r1)) r1++;
+      bool posts = r0 < kFillRows && r1 < kFillRows && r1 - r0 <= 3;
+      for (int row = 0; row < kFillRows && posts; row++) posts = (row >= r0 && row < r1) || open(row);
+      if (posts)
+        for (int row = 0; row < kFillRows; row++)
+          fill_[side][row] = row >= r0 && row < r1 ? FillRow{1, 1} : FillRow{0, 0, (int16_t)meta(row, 0)};
+    }
     // Each row's commonest tile near the end that isn't a coin or a block
     // (see fetchWideTile): open space in the 8 columns next to the end, else
     // in 16 (none in 8 at 3-1's end, where half a pipe was repeated instead;
@@ -2983,12 +3994,12 @@ void Smb3Engine::planFill() {
     for (int row = 0; row < kFillRows; row++) {
       int best = -1, bestN = 0;
       bool wall = true;  // (a row of nothing but them next to the end: a brick wall, kept)
-      for (int k = 0; k < 8 && wall; k++) wall = isItem(meta(row, k));
+      for (int k = 0; k < 8 && wall; k++) wall = isItem(meta(row, k)) || isSpent(meta(row, k));
       static const int kReach[3] = {8, 16, 8};
       for (int pass = 0; pass < 3 && best < 0 && !wall; pass++)
         for (int k = 0; k < kReach[pass]; k++) {
           int t = meta(row, k), n = 0;
-          if (isItem(t) || (pass < 2 && hardTile(t))) continue;
+          if (isItem(t) || isSpent(t) || (pass < 2 && hardTile(t))) continue;
           for (int j = 0; j < kReach[pass]; j++) n += meta(row, j) == t;
           if (n > bestN) best = t, bestN = n;
         }
@@ -3055,14 +4066,165 @@ void Smb3Engine::planCabin(const Ppu& ppu) {
 // the end piece is as solid as the row, and the same tile above it is one
 // too (a ground's edge, down from its corner), not a column's (the hand
 // traps' wall's foot, in the rail's row).
+std::string Smb3Engine::fillDebug(int side) const {
+  std::string out;
+  const int last = ram(0x0022) * 16 + 15;
+  char buf[160];
+  const Beyond& z = beyond_[side];
+  snprintf(buf, sizeof buf, "beyond on%d from%d start%d period%d show%d tile%d edge%d boxed%d\n", (int)z.on, z.from,
+           z.start, z.period, z.show, z.tile, z.edge, (int)boxed_);
+  out += buf;
+  for (int row = 0; row < kFillRows; row++) {
+    const FillRow& f = fill_[side][row];
+    snprintf(buf, sizeof buf, "%2d p%d o%d t%03X w%d f%d o%d |", row, f.p, f.o, f.tile & 0xfff, (int)f.wall, f.from,
+             (int)f.open);
+    out += buf;
+    for (int k = 0; k < kFillCols; k++) {
+      const int c = side ? last - k : k;
+      snprintf(buf, sizeof buf, " %03X", tileMeta((c >> 4) * 0x1b0 + row * 16 + (c & 15)));
+      out += buf;
+    }
+    {
+      const int c0 = side ? last : 0, c1 = side ? last - 1 : 1;
+      const int m0 = tileMeta((c0 >> 4) * 0x1b0 + row * 16 + (c0 & 15)), m1 = tileMeta((c1 >> 4) * 0x1b0 + row * 16 + (c1 & 15));
+      snprintf(buf, sizeof buf, " hs %d%d/%d%d", (int)hardTile(m0), (int)standTile(m0), (int)hardTile(m1), (int)standTile(m1));
+      out += buf;
+    }
+    if (setPiece_) {
+      const PieceRow& pr = pieceRow_[side][row];
+      snprintf(buf, sizeof buf, " piece p%d a%d t%03X", pr.p, pr.a, pr.tile & 0xfff);
+      out += buf;
+    }
+    snprintf(buf, sizeof buf, " band %d/%d", z.bandS[row], z.bandP[row]);
+    out += buf;
+    out += carriesEnd(side, row) ? " E\n" : "\n";
+  }
+  return out;
+}
+
 bool Smb3Engine::carriesEnd(int side, int row) const {
   const FillRow& f = fill_[side][row];
-  if (onePage_ || boxed_ || !f.p || f.o != 1 || f.tile >= 0 || f.wall) return false;  // (not in a room's frame)
+  if (onePage_ || !f.p || f.o != 1 || f.tile >= 0 || f.wall) return false;  // (not in a room's frame)
   int last = ram(0x0022) * 16 + 15, c = side ? last : 0, b = side ? last - f.p : f.p;
   auto at = [&](int col, int r) { return tileMeta((col >> 4) * 0x1b0 + r * 16 + (col & 15)); };
+  // (In a walled room only a floor's end under its wall, the wall carried on
+  // beyond it (see findWalls): 7-7's start, its studded wall a column wide
+  // on the floor's outlined end, a seam at the edge of the 4:3 picture.)
+  // (Not where the wall beyond is another tile, the edge column its face: the
+  // coin rooms' checked walls, their floor's corner under the face kept.)
+  if (boxed_ && (!beyond_[side].on || row == 0 || !hardTile(at(c, row - 1)) || hardTile(at(b, row - 1)) ||
+                 (beyond_[side].tile >= 0 && beyond_[side].tile != at(c, row - 1))))
+    return false;
   int e = at(c, row), t = at(b, row);
-  if (hardTile(e) != hardTile(t) || standTile(e) != standTile(t)) return false;
+  if (!f.body && (hardTile(e) != hardTile(t) || standTile(e) != standTile(t))) return false;
   return row == 0 || at(c, row - 1) != e || carriesEnd(side, row - 1);
+}
+
+// A floor carried on past a single-page room's end (the hammer brothers' in
+// Worlds 3 and 7): its end piece, outlined, met the margin's floor in a dark
+// line down it. Drawn as the floor beside it instead. Only a floor open above
+// it, solid down to the bottom, and the same all the way in for four tiles or
+// more: not the coin rooms' corners, their walls over or under them.
+bool Smb3Engine::carriesPiece(int side, int row) const {
+  if (row == 0 || !setPiece_ || !pieceOpen_) return false;
+  const PieceRow& pr = pieceRow_[side][row];
+  if (pr.p || pr.tile < 0) return false;
+  auto at = [&](int k, int r) { return tileMeta(r * 16 + (side ? 15 - k : k)); };
+  const int e = at(0, row);
+  if (e == pr.tile || !hardTile(e) || !hardTile(pr.tile) || isPipe(e) || isItem(e)) return false;
+  for (int k = 1; k <= 4; k++)
+    if (at(k, row) != pr.tile) return false;
+  for (int r = row + 1; r < kFillRows; r++)
+    if (!hardTile(at(1, r))) return false;
+  const int over = at(0, row - 1);
+  return !hardTile(over) && !standTile(over);
+}
+
+// A vertical area (16 columns, pages of 15 rows stacked down, see
+// docs/re/smb3.md): which metatile most often stands beside each on its left
+// and on its right, over the whole area, and its open space (its commonest).
+// Built from the frame's tile memory.
+void Smb3Engine::planVertical() {
+  const int pages = std::min(ram(0x0022) + 1, kTileMem / 0xf0);
+  std::vector<uint32_t> pairs;  // (tile << 9 | its neighbour), left ones then right ones flagged
+  pairs.reserve(pages * 15 * 30);
+  std::vector<uint64_t> triples;  // (side << 18 | tile << 9 | the one on its other side) << 9 | its neighbour
+  triples.reserve(pages * 15 * 28);
+  std::vector<int> count(512, 0);
+  for (int r = 0; r < pages * 15; r++)
+    for (int c = 0; c < 16; c++) {
+      const int t = tileMeta(r * 16 + c) & 0x1ff;
+      count[t]++;
+      if (c > 0) pairs.push_back((uint32_t)t << 9 | (tileMeta(r * 16 + c - 1) & 0x1ff));
+      if (c < 15) pairs.push_back(1u << 18 | (uint32_t)t << 9 | (tileMeta(r * 16 + c + 1) & 0x1ff));
+      if (c > 0 && c < 15) {
+        const uint32_t l = tileMeta(r * 16 + c - 1) & 0x1ff, rt = tileMeta(r * 16 + c + 1) & 0x1ff;
+        triples.push_back(((uint64_t)((uint32_t)t << 9 | rt) << 9) | l);               // (left, given its right)
+        triples.push_back(((uint64_t)(1u << 18 | (uint32_t)t << 9 | l) << 9) | rt);  // (right, given its left)
+      }
+    }
+  std::sort(triples.begin(), triples.end());
+  vNext_.clear();
+  {
+    std::map<uint32_t, int> most;
+    for (size_t i = 0; i < triples.size();) {
+      size_t j = i;
+      while (j < triples.size() && triples[j] == triples[i]) j++;
+      const uint32_t key = (uint32_t)(triples[i] >> 9);
+      if ((int)(j - i) > most[key]) {
+        most[key] = (int)(j - i);
+        vNext_[key] = (int16_t)(triples[i] & 0x1ff);
+      }
+      i = j;
+    }
+  }
+  std::sort(pairs.begin(), pairs.end());
+  std::fill(std::begin(vLeft_), std::end(vLeft_), (int16_t)-1);
+  std::fill(std::begin(vRight_), std::end(vRight_), (int16_t)-1);
+  int best[2][512] = {};
+  for (size_t i = 0; i < pairs.size();) {
+    size_t j = i;
+    while (j < pairs.size() && pairs[j] == pairs[i]) j++;
+    const int side = pairs[i] >> 18, t = (pairs[i] >> 9) & 0x1ff, n = pairs[i] & 0x1ff, k = (int)(j - i);
+    if (k > best[side][t]) {
+      best[side][t] = k;
+      (side ? vRight_ : vLeft_)[t] = (int16_t)n;
+    }
+    i = j;
+  }
+  vOpen_ = (int)(std::max_element(count.begin(), count.end()) - count.begin());
+}
+
+// A vertical area's margins (the level layer): on each row what reaches the
+// screen's edge carries on, each metatile further out the one most often
+// beside the last on that side in the area (7-1's pipe maze: its floors of
+// blocks, its pipes' bodies; a pipe's end at the edge then the open space).
+// The open space shows the layers behind. (Turned round, the area's other
+// side, they came out twice, things that move there not with them.)
+int Smb3Engine::verticalTile(int ty, int screenX, uint16_t* entry) const {
+  if (!gameplay_ || vOpen_ < 0 || (screenX >= 0 && screenX < 256)) return PpuHooks::kWideBlank;
+  const int pages = std::min(ram(0x0022) + 1, kTileMem / 0xf0);
+  const int camY = ram(0x0216) | ram(0x0217) << 8, y0 = (ty & 63) * 8;
+  // (the tile map holds the area's rows 512 px round: the one nearest the view)
+  const int ref = camY + 112;
+  int y = y0 + 512 * (int)std::floor((ref - y0 + 256) / 512.0);
+  if (y < 0 || y >= pages * 240) return PpuHooks::kWideBlank;
+  const int base = (y / 240) * 0xf0 + ((y % 240) / 16) * 16;
+  const int side = screenX < 0 ? 0 : 1;
+  const int out = side ? (screenX - 256) / 16 + 1 : (15 - screenX) / 16;
+  // (each step as the area has it after the last two: a pipe's end at the
+  // edge, its body inside, is followed by the open space, though the same
+  // end piece closes pipes on both sides; else after the last one alone)
+  int t = tileMeta(base + (side ? 15 : 0)) & 0x1ff, prev = tileMeta(base + (side ? 14 : 1)) & 0x1ff;
+  for (int i = 0; i < out && t >= 0 && t != vOpen_; i++) {
+    auto it = vNext_.find((uint32_t)side << 18 | (uint32_t)t << 9 | (uint32_t)prev);
+    const int n = it != vNext_.end() ? it->second : side ? vRight_[t] : vLeft_[t];
+    prev = t;
+    t = n;
+  }
+  if (t < 0 || t == vOpen_) return PpuHooks::kWideBlank;
+  *entry = snes_.peek16(tileTable_ + t * 8 + ((screenX >> 3) & 1) * 4 + ((y >> 3) & 1) * 2);
+  return PpuHooks::kWideEntry;
 }
 
 int Smb3Engine::fetchWideTile(Ppu& ppu, int layer, int tx, int ty, int screenX, uint16_t* entry) {
@@ -3070,8 +4232,9 @@ int Smb3Engine::fetchWideTile(Ppu& ppu, int layer, int tx, int ty, int screenX, 
     // Vertical areas are 256 px wide, round: the player leaving one side
     // comes back in at the other. Their other side in the margins (sprites
     // too) showed some of them twice, the player too, the view being wider
-    // than they are round (5-2's pipe maze).
-    if (vertical_) return PpuHooks::kWideBlank;
+    // than they are round (5-2's pipe maze). What reaches the edge carries on
+    // instead (see verticalTile).
+    if (vertical_) return verticalTile(ty, screenX, entry);
     // Render the playfield from the level's tile memory ($7E2000 + high page
     // $7E4000) through the tileset's metatile table.
     int y = (ty & 63) * 8;
@@ -3090,7 +4253,9 @@ int Smb3Engine::fetchWideTile(Ppu& ppu, int layer, int tx, int ty, int screenX, 
       int c = x >> 4, last = width / 16 - 1;
       bool walled = (screenX < 8 && beyond_[0].on && x < beyond_[0].from) ||
                     (screenX >= 248 && beyond_[1].on && x >= beyond_[1].from);
-      if (!walled && ((c != 0 && c != last) || !carriesEnd(c == 0 ? 0 : 1, y >> 4))) return PpuHooks::kWideVram;
+      if (!walled && ((c != 0 && c != last) ||
+                      (!carriesEnd(c == 0 ? 0 : 1, y >> 4) && !carriesPiece(c == 0 ? 0 : 1, y >> 4))))
+        return PpuHooks::kWideVram;
     }
     // Past the level's ends (the view stays centred on the game's screen), as
     // planned per row by planFill: floors and ceilings carried on as they
@@ -3102,7 +4267,7 @@ int Smb3Engine::fetchWideTile(Ppu& ppu, int layer, int tx, int ty, int screenX, 
                       : beyond_[1].on && x >= beyond_[1].from ? &beyond_[1]
                                                               : nullptr;
     int zRow = y >> 4;
-    if (z && z->tile >= 0 && z->bandP[zRow]) {
+    if (z && z->bandP[zRow]) {
       int c = x >= 0 ? x / 16 : -((15 - x) / 16), s = z->bandS[zRow], p = z->bandP[zRow];  // (see findWalls)
       x = (s + ((c - s) % p + p) % p) * 16 + (x & 15);
       past = false;
@@ -3204,6 +4369,8 @@ int Smb3Engine::fetchWideTile(Ppu& ppu, int layer, int tx, int ty, int screenX, 
       x = (col == 0 ? f.p : col - f.p) * 16 + (x & 15);
       col = x >> 4;
     }
+    if (!past && gameplay_ && setPiece_ && forced < 0 && (col == 0 || col == 15) && carriesPiece(col ? 1 : 0, y >> 4))
+      forced = pieceRow_[col ? 1 : 0][y >> 4].tile;  // (see carriesPiece)
     int s = col >> 4;
     if (s > 14 && forced < 0) return PpuHooks::kWideBlank;  // (a forced tile is past the 15th screen at 5-2's end)
     int m = forced >= 0 ? forced : tileMeta(s * 0x1b0 + (y >> 4) * 16 + (col & 15));
@@ -3212,10 +4379,12 @@ int Smb3Engine::fetchWideTile(Ppu& ppu, int layer, int tx, int ty, int screenX, 
       m = rowBg_[side][(y >> 4) % kFillRows];  // (see planFill)
       flip = false;
     }
-    if (past && forced < 0 && !keep && isItem(m)) {
+    if (past && forced < 0 && !keep && (isItem(m) || isSpent(m))) {
       // Coins and blocks are not shown past the ends a second time: what is
       // round them on the row instead (the sky). A row of nothing but them is
-      // a wall of bricks (7-11's castle), and stays.
+      // a wall of bricks (7-11's castle), and stays. (Nor the plain blocks
+      // left of those the player has hit: 2-3's end, its last two columns
+      // bricks with coins in them, had the hit ones floating in the margin.)
       int bg = rowBg_[side][y >> 4];
       if (bg >= 0) {
         m = bg;
@@ -3294,6 +4463,109 @@ void Smb3Engine::applyCheats(uint32_t f) {
 // map cursor onto the chosen panel and press A.
 
 bool Smb3Engine::atTitle() const { return ram(0x0100) == 0x20; }
+
+// The title's show in the wide view. Mario, Luigi and the objects they play
+// with leave and come in at the 4:3 screen's edges, and off it the game stops
+// them just past the edge (the players at X 319, a shell at 258) and doesn't
+// draw them: in the margins they vanished there and popped up again. Its
+// positions and timing stay as they are; only what's drawn goes on:
+// - a player past the edge is drawn, and one stopped at 319 goes on for as far
+//   as he would have (titleExtra_), till past the margin; coming back, that
+//   shrinks to nothing by X 240.
+// - the green shell sliding out (state 3) goes on until Luigi, coming in, has
+//   it (state 4; it's drawn with him); the one going out at the right to come
+//   in at the left 48 frames later (state 6) spends them crossing the margins
+//   (3 px a frame, as it goes, in margins up to 67 px; faster in wider ones,
+//   so it's never at both sides).
+bool Smb3Engine::titleShow(uint32_t pc) {
+  const int m = pictureScreen() ? std::min(want_, 112) : 0;
+  uint8_t* w = snes_.wram;
+  const int k = snes_.cpu.r.x & 0xff;
+  auto x16 = [&](int lo, int hi) { return (int)(int16_t)(w[hi] << 8 | w[lo]); };
+  if (pc == kTitleObjDone) {
+    // (an object's own X back)
+    if (titleSaved_ == k) {
+      w[0x55 + k] = (uint8_t)titleSavedX_;
+      w[0x45 + k] = (uint8_t)(titleSavedX_ >> 8);
+    }
+    titleSaved_ = -1;
+    return false;
+  }
+  if (m <= 0) return false;
+  const int stop = 319, from = 240, past = std::max(0, 256 + m + 8 - stop);  // (from the stop to past the margin)
+  if (pc == kTitlePlDraw) {
+    if (k < 2) w[0x93 + k] = 0;  // (its columns off the 4:3 screen, not drawn)
+    return false;
+  }
+  if (pc == kTitlePlDrawn) {
+    if (k > 1) return false;
+    const int x = x16(0x53 + k, 0x43 + k);
+    int& extra = titleExtra_[k];
+    if (x > stop) extra = std::min(past, extra + x - stop);  // (as titleExtra_ comes after a load: past)
+    else extra = std::min(extra, x <= from ? 0 : past * (x - from) * (x - from) / ((stop - from) * (stop - from)));
+    if (w[0x0511] != 0) return false;  // (not drawn: the cloud as Mario changes)
+    // (12 sprites from its place in the list, their X's low bytes only)
+    placePlayer(w[0x91 + k], x, std::min(x, stop) + extra, m);
+    return false;
+  }
+  if (pc == kTitleWrapSet || pc == kTitleWrapWait) {
+    if (pc == kTitleWrapWait && w[0x0513 + (k & 7)] == 0) return false;
+    snes_.cpu.r.pc = kTitleWrapDraw & 0xffff;
+    return true;
+  }
+  if (pc != kTitleObjDraw || k != 5) return false;
+  const int state = w[0xa6 + k], x = x16(0x55 + k, 0x45 + k);
+  int to = x;
+  if (state != 4 && (state != 3 || x < 256)) titleSlide_ = 0;
+  if ((state == 3 && x >= 256) || (state == 4 && titleSlide_ > 0)) {
+    // (so it's where Luigi takes it up, 16 frames on; that frame it's in
+    // state 4 already, still where it stopped)
+    titleSlide_++;
+    to = x + titleSlide_ * std::max(48, 37 + past * 4 / 5) / 16;
+    if (state == 4) titleSlide_ = 0;
+  } else if (state == 4 && w[0x98] != 0) {
+    to = x + titleExtra_[1];
+  } else if (state == 6 && w[0x0513 + k] != 0) {
+    const int t = w[0x0513 + k], s = std::max(3 * 23, m + 2);  // (23 frames across each margin)
+    to = t > 24 ? 258 + (48 - t) * s / 23 : -16 - (t - 1) * s / 23;
+  }
+  if (to == x) return false;
+  to = std::min(to, 256 + m);
+  titleSaved_ = k;
+  titleSavedX_ = x;
+  w[0x55 + k] = (uint8_t)to;
+  w[0x45 + k] = (uint8_t)(to >> 8);
+  return false;
+}
+
+// A player's 12 sprites as the title and the ending draw them (from `base` in
+// the list, with only the low byte of his X, `x`), put at `at`.
+void Smb3Engine::placePlayer(int base, int x, int at, int m) {
+  uint8_t* w = snes_.wram;
+  for (int i = 0; i < 12; i++) {
+    const int o = 0x0800 + ((base + i * 4) & 0xfc);
+    const int sx = at + (int8_t)(w[o] - (uint8_t)x);
+    w[o] = (uint8_t)sx;
+    w[0x0a20 + (((base >> 2) + i) & 0x3f)] = (uint8_t)((sx >> 8) & 1);
+    if (sx >= 256 + m || sx + 8 <= -m) w[o + 1] = 0xf0;
+  }
+}
+
+// The player walking in to the Princess (see kEndWalkSet).
+void Smb3Engine::endWalk(uint32_t pc) {
+  const int m = endingRoom() ? std::min(want_, 112) : 0;
+  if (m <= 0) return;
+  uint8_t* w = snes_.wram;
+  const int x = (int16_t)(w[0x43] << 8 | w[0x53]);
+  if (pc == kEndWalkSet) {
+    w[0x53] = (uint8_t)(x - m);
+    w[0x43] = (uint8_t)((x - m) >> 8);
+  } else if (pc == kEndPlDraw) {
+    w[0x93] = 0;  // (his columns off the 4:3 screen, not drawn)
+  } else {
+    placePlayer(w[0x91], x, x, m);
+  }
+}
 
 void Smb3Engine::requestWarp(int world, int level) {
   warpWorld_ = std::clamp(world, 0, 7);
@@ -3541,6 +4813,11 @@ void Smb3Engine::updateWarp() {
 // catches up on the enemies it would otherwise skip), the smooth view and the
 // layer-speed learning (so a load at the same settings replays exactly).
 
+// (the enemies kept at their starts: told from what follows in older states)
+constexpr uint32_t kEarlyMark = 0x31594c45;  // "ELY1"
+constexpr uint32_t kLost43Mark = 0x3334534c;
+constexpr uint32_t kSwingMark = 0x31475753;  // "SWG1"
+
 void Smb3Engine::saveExt(std::vector<uint8_t>& out) const {
   ExtWriter w{out};
   spawn_.save(out);
@@ -3598,12 +4875,26 @@ void Smb3Engine::saveExt(std::vector<uint8_t>& out) const {
   w.v(adjSpeed_);
   spawn_.saveCols(out);
   for (bool b : heldControl_) w.v((uint8_t)b);
+  w.v(kEarlyMark);
+  w.v(early_.camera);
+  w.v(early_.slot);
+  w.v(kLost43Mark);
+  for (bool b : lost43_) w.v((uint8_t)b);
+  w.v(kSwingMark);
+  w.v(swing_);
+  w.v(more_);
+  w.v(late_);
+  w.v(since43_);
+  w.v(beatOwed_);
+  w.v(beatWait_);
   coopSave(out);
 }
 
 // `version` 6: states from before objects were timed on auto-scroll (their
 // objects held in place are let go).
 bool Smb3Engine::loadExt(const uint8_t* p, size_t n, int version) {
+  early_.reset();
+  for (bool& b : lost43_) b = false;
   if (n < SpawnCatchUp::kSaveSize) return false;
   ExtReader r{p + SpawnCatchUp::kSaveSize, p + n};
   bool swept, prevOk, init, easing, holdInit;
@@ -3651,7 +4942,7 @@ bool Smb3Engine::loadExt(const uint8_t* p, size_t n, int version) {
   spawn_.load(p);
   swept_ = swept;
   for (int i = 0; i < 8; i++) {
-    held_[i] = (int8_t)std::clamp<int>(held[i], kFree, kLast);
+    held_[i] = (int8_t)std::clamp<int>(held[i], kFree, i <= 4 ? kSwing : kLast);
     holdCaptured_[i] = captured[i];
     hold_[i] = holds[i];
   }
@@ -3760,6 +5051,39 @@ bool Smb3Engine::loadExt(const uint8_t* p, size_t n, int version) {
     r.p += SpawnCatchUp::kColsSize;
     if (r.p + sizeof(heldControl_) <= r.end) {  // (a later addition)
       for (bool& b : heldControl_) b = *r.p++ != 0;
+      ExtReader re = r;
+      uint32_t mark = 0;
+      re.v(mark);
+      if (re.ok && mark == kEarlyMark) {
+        re.v(early_.camera);
+        re.v(early_.slot);
+        if (!re.ok) early_.reset();
+        else r.p = re.p;
+      }
+      re = r;
+      re.v(mark);
+      if (re.ok && mark == kLost43Mark) {
+        for (bool& b : lost43_) re.b(b);
+        if (re.ok) r.p = re.p;
+      }
+      re = r;
+      re.v(mark);
+      if (re.ok && mark == kSwingMark) {
+        re.v(swing_);
+        re.v(more_);
+        re.v(late_);
+        re.v(since43_);
+        re.v(beatOwed_);
+        re.v(beatWait_);
+        if (re.ok) r.p = re.p;
+      } else {  // (an older state: they go on as they are)
+        for (int8_t& h : held_)
+          if (h == kSwing) h = kFree;
+        std::memset(late_, 0, sizeof(late_));
+        std::memset(since43_, 0, sizeof(since43_));
+        std::memset(beatOwed_, 0, sizeof(beatOwed_));
+        beatWait_ = 0;
+      }
       coopLoad(r.p, r.end - r.p);
       return true;
     }

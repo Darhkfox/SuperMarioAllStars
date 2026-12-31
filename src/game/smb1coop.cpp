@@ -19,8 +19,19 @@
 // waits while Mario changes size, goes down a pipe or reaches the flag; he
 // comes back beside Mario after that, or if he falls down a hole.
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include "game/smb1.h"
+#include "game/bubble.h"
 #include "game/palette.h"
+
+namespace {
+// (Bubbles: see the section at the end)
+constexpr int kBubGrace = 30;   // (frames before it can be popped: not by the press that made it)
+constexpr int kBubPinned = 90;  // (frames dragged at the left edge)
+constexpr int kBubBack = 90;    // (frames after losing a life before he's back in one)
+constexpr int kBubDelay = 1;    // (frames between his drawing's position and the picture showing it: see drawBubble)
+}  // namespace
 
 namespace {
 // GameCoreRoutine (the same in both games from here): JSR GameRoutines;
@@ -169,11 +180,12 @@ void Smb1Engine::coopInit(uint8_t bankLo, uint8_t bankHi) {
   // GameEngine's first call, JSR ProcFireball_Bubble (after the RTS that
   // leaves when not in play), and FireballObjCore, called from it for each
   // fireball (LDX #$00; JSR FireballObjCore); see coopExec.
-  coopFire_ = coopFbCore_ = 0;
+  coopFire_ = coopFbCore_ = coopFirePre_ = 0;
   {
     uint32_t fire = (core & 0xff0000) | snes_.peek(core + 12) | snes_.peek(core + 13) << 8;
     if (snes_.peek(fire + 0x41) == 0xA2 && snes_.peek(fire + 0x42) == 0x00 && snes_.peek(fire + 0x43) == 0x20) {
       coopFire_ = core + 14;
+      coopFirePre_ = core + 11;
       coopFbCore_ = (core & 0xff0000) | snes_.peek(fire + 0x44) | snes_.peek(fire + 0x45) << 8;
     }
   }
@@ -255,6 +267,21 @@ void Smb1Engine::coopInit(uint8_t bankLo, uint8_t bankHi) {
     for (uint32_t a = b + 22; a < b + 60 && !bubbleTimes_; a++)
       if (snes_.peek(a) == 0xA4 && snes_.peek(a + 1) == 0x07 && snes_.peek(a + 2) == 0xB9 && snes_.peek(a + 5) == 0x8D)
         bubbleTimes_ = (b & 0xff0000) | snes_.peek(a + 3) | snes_.peek(a + 4) << 8;
+  // What the game lands its player on (PlayerBGCollision's feet): a
+  // metatile that's no coin (CheckForCoinMTiles: CMP #c1; BEQ; CMP #c2; BEQ)
+  // and below its group's "climbable" bound (ClimbMTileUpperExt, by its top
+  // two bits: CheckForClimbMTiles: JSR GetMTileAttrib; CMP table,X). The
+  // tables stand before GetMTileAttrib (TAY; AND #$C0; ASL; ROL; ROL; TAX;
+  // TYA; RTS; SMB1 03:E71D, LL 0D:E67C). For where a bubble can be left.
+  static const uint8_t kSigMtAttr[] = {0xA8, 0x29, 0xC0, 0x0A, 0x2A, 0x2A, 0xAA, 0x98, 0x60};
+  solidOk_ = false;
+  if (uint32_t g = findSig(kSigMtAttr, sizeof(kSigMtAttr), bankLo, bankHi))
+    if (snes_.peek(g - 16) == 0xC9 && snes_.peek(g - 12) == 0xC9 && snes_.peek(g - 23) == 0x20 && snes_.peek(g - 20) == 0xDD) {
+      for (int k = 0; k < 4; k++) climbTop_[k] = snes_.peek(g - 27 + k);
+      coinMt_[0] = snes_.peek(g - 15);
+      coinMt_[1] = snes_.peek(g - 11);
+      solidOk_ = true;
+    }
   // A castle's loop (ProcLoopCommand's test: LDA Player_Y_Position; CMP
   // LoopCmdYPosition,Y; BNE; LDA Player_State; CMP #0; BNE: the right way's
   // height, on the ground, or the area loops back): the game's player's only,
@@ -293,7 +320,12 @@ void Smb1Engine::setCoop(bool on) {
   deathTune_ = false;
   musicBack_ = 0;
   luigiLive_ = liveCtrl_ = false;
+  fbOwner_[0] = fbOwner_[1] = -1;
+  fbPreSet_ = false;
   p2Wait_ = p2Out_ = false;
+  bub_ = false;
+  bubWait_ = bubPin_[0] = bubPin_[1] = 0;
+  for (BubShot& b : bubHist_) b.on = false;
 }
 
 void Smb1Engine::coopPoke(uint16_t a, uint8_t v) {
@@ -359,14 +391,15 @@ void Smb1Engine::p2Sync() {
   p2_[varIndex(0x0219)] = x & 0xff;
   p2_[varIndex(0x0078)] = (x >> 8) & 0xff;
   p2_[varIndex(0x0B45)] = kP2Oam;
-  // (The Lost Levels: the one kept aside is the other character, his own
-  // physics and sprites; in Super Mario Bros. both are the game's Mario but
-  // for colours (see coopLine). The game's player says which he is.)
-  if (lostLevels_) {
-    const bool luigi = !luigiLive_;
-    p2_[varIndex(0x0753)] = luigi;
-    p2_[varIndex(0x0EC2)] = luigi;
-  }
+  // (The one kept aside is the other character. The Lost Levels: his own
+  // physics and sprites ([CurrentPlayer], and [$0EC2] the graphics' half:
+  // $0A:C000 on, Luigi's own art). Super Mario Bros.: his own sprites too,
+  // as its 2-player game gives Luigi on his turn ($03:A268, $0EC2 there
+  // only picks the graphics), [CurrentPlayer] Mario's (lives, the status
+  // bar's name: the game's player's). The game's player says which he is.)
+  const bool luigi = !luigiLive_;
+  p2_[varIndex(0x0EC2)] = luigi;
+  if (lostLevels_) p2_[varIndex(0x0753)] = luigi;
   p2Box_[2] = (int)boxFrame_[0];
   p2Valid_ = true;
   for (int k = 0; k < 10; k++) {
@@ -413,7 +446,7 @@ void Smb1Engine::restorePlayer1(std::vector<uint8_t>& hold) {
 void Smb1Engine::coopBubble() {
   uint8_t* w = snes_.wram;
   if (p2Bubble_) p2Bubble_--;
-  if (!bubbleTimes_ || !coop_ || !p2Valid_ || p2Out_ || p2Wait_ || w[0x000F] != 8 || w[0x005C] != 0 || w[0x0747] ||
+  if (!bubbleTimes_ || !coop_ || !p2Valid_ || bub_ || p2Out_ || p2Wait_ || w[0x000F] != 8 || w[0x005C] != 0 || w[0x0747] ||
       p2_[varIndex(0x00BB)] != 1 || p2Bubble_)
     return;
   for (int k = 0; k < 3; k++) {
@@ -490,6 +523,7 @@ void Smb1Engine::coopBringIdle() {
       for (int i = 0; i < 5; i++) stoodAt_[k][i] = k ? p2_[varIndex(kAt[i])] : w[kAt[i]];
       stoodOk_[k] = true;
     }
+  if (bubble) return;  // (Bubbles: in one instead, see bubbleCheck)
   // Where to bring one left idle, by the other (k): where the other last
   // stood on the floor, still on the screen ahead of the edge (at least
   // `from` px in); else, swimming, where he is now.
@@ -534,32 +568,6 @@ void Smb1Engine::coopBringIdle() {
   }
 }
 
-// One left standing (his controller untouched for 3 s) while the other plays
-// on can't be hurt till he moves: he couldn't dodge (a Goomba walked into
-// him). His injury timer ([InjuryTimer] $07AE, what a hit's grace runs on,
-// every 21 frames) kept at 2, without the blink (see blinkLda_); back to 0
-// when he moves, unless a real grace is still running past it.
-void Smb1Engine::coopIdleSafe() {
-  uint8_t* w = snes_.wram;
-  const int gPad = liveCtrl_ ? 1 : 0, pPad = 1 - gPad;
-  const bool play = coop_ && p2Valid_ && !p2Out_ && !p2Wait_ && !p2_.empty() && w[0x000F] == 8 && w[0x0770] == 1;
-  for (int k = 0; k < 2; k++) {
-    const int pad = k ? pPad : gPad, other = 1 - pad;
-    if (k && p2_.empty()) {
-      idleSafe_[pad] = false;
-      continue;
-    }
-    uint8_t& t = k ? p2_[varIndex(0x07AE)] : w[0x07AE];
-    if (play && still_[pad] >= 180 && still_[other] < 180) {
-      if (t < 2) t = 2;
-      idleSafe_[pad] = true;
-    } else if (idleSafe_[pad]) {
-      if (t <= 2) t = 0;
-      idleSafe_[pad] = false;
-    }
-  }
-}
-
 // In the middle of a turn of the other player's (his variables in, the
 // game's player's kept aside): a frame the game overran ends there. Not a
 // moment for a save state or rewind's snapshot (see the app).
@@ -598,6 +606,24 @@ void Smb1Engine::swapRoles() {
   p2Box_[2] = f;
   luigiLive_ = !luigiLive_;
   liveCtrl_ = !liveCtrl_;
+  // (the one in a bubble the game's player now: the other died, or took a
+  // scene; out of it where he is, falling)
+  if (bub_) {
+    bub_ = false;
+    bubPops_++;
+    w[0x0028] = 1;
+    w[0x00A0] = 0;
+    // (It floats through walls: the other dying with it in the bricks left
+    // him stuck in them, 4-2's ceiling. Out at the nearest free place.)
+    int x = w[0x0078] * 256 + w[0x0219], y = w[0x0237];
+    if (bubbleSpot(x, y, w[0x0754] == 0, 96)) {
+      w[0x0078] = (uint8_t)(x >> 8);
+      w[0x0219] = (uint8_t)x;
+      w[0x0237] = (uint8_t)y;
+    } else {
+      bubNoSpot_++;
+    }
+  }
   lastP2Inj_ = p2_[varIndex(0x07AE)];  // (the other's, not a hit)
   // (Each enemy's "touching the player" bit is the game's player's, the
   // other's kept aside (see coopEnemyAt_): swapped with the roles. Kept, the
@@ -683,6 +709,18 @@ void Smb1Engine::coopSave(std::vector<uint8_t>& out) const {
   const uint32_t snap = musicBack_ > 0 ? (uint32_t)apuSnap_.size() : 0;
   for (int k = 0; k < 4; k++) out.push_back((uint8_t)(snap >> (8 * k)));
   out.insert(out.end(), apuSnap_.begin(), apuSnap_.begin() + snap);
+  // (a bubble: after the rest, older states lack it)
+  out.push_back('u');
+  out.push_back((uint8_t)bub_);
+  for (int v : {bubX_, bubY_, bubT_, bubWait_})
+    for (int k = 0; k < 4; k++) out.push_back((uint8_t)((uint32_t)v >> (8 * k)));
+  // (whose the two fireballs are, thrown how long ago: after the rest, older states lack it)
+  out.push_back('f');
+  for (int k = 0; k < 2; k++) {
+    out.push_back((uint8_t)(fbOwner_[k] + 1));
+    const uint32_t age = snes_.frameCount() - fbTime_[k];
+    for (int j = 0; j < 4; j++) out.push_back((uint8_t)(age >> (8 * j)));
+  }
 }
 
 // The title's third choice, CO-OP GAME, on the free row under the game's two
@@ -837,6 +875,9 @@ void Smb1Engine::hudFrame() {
       hudDrawn_ = true;
     }
     if (hudDrawn_ && hud) {
+      // (The Lost Levels, in play: whoever leads plays on alone, he may be Luigi)
+      if (lostLevels_ && (ram(0x0770) == 1 || ram(0x0770) == 2))
+        for (int i = 0; i < 5; i++) hudName_[i] = (uint16_t)(kHudAttr | (ram(0x0753) ? kLuigi : kMario)[i]);
       std::copy(hudName_, hudName_ + 5, name);
       std::fill(name + 5, name + 13, kHudBlank);
     }
@@ -883,6 +924,8 @@ void Smb1Engine::hudFrame() {
 
 void Smb1Engine::coopLoad(const uint8_t* p, size_t n) {
   boxAfterSwap_ = false;
+  fbOwner_[0] = fbOwner_[1] = -1;  // (not in the state: whose the fireballs in flight are, not known)
+  fbPreSet_ = false;
   restWait_ = false;
   if (!coopOk_ || p2_.empty()) return;
   // (where the game's player is now: from wherever the state came, not a
@@ -910,6 +953,9 @@ void Smb1Engine::coopLoad(const uint8_t* p, size_t n) {
   const uint8_t* q = p + 4;
   for (int i = 0, k = 0; i < kVarCount; i++)
     p2_[i] = (older && i == spring) || i >= have ? 0 : q[k++];
+  // (Super Mario Bros.' Luigi in his own sprites, a state from before that
+  // too: see p2Sync)
+  if (!lostLevels_ && p2Known_) p2_[varIndex(0x0EC2)] = !luigiLive_;
   q += count;
   for (int& v : p2Box_) {
     v = (int)(q[0] | q[1] << 8 | q[2] << 16 | (uint32_t)q[3] << 24);
@@ -950,6 +996,24 @@ void Smb1Engine::coopLoad(const uint8_t* p, size_t n) {
       q += snap;
     }
   }
+  bub_ = false;
+  bubWait_ = 0;
+  if (left(18) && q[0] == 'u') {
+    bub_ = q[1] != 0 && p2Valid_ && !p2Out_;
+    q += 2;
+    bubX_ = (int)u32();
+    bubY_ = (int)u32();
+    bubT_ = (int)u32();
+    bubWait_ = (int)u32();
+  }
+  if (left(11) && q[0] == 'f') {
+    q++;
+    for (int k = 0; k < 2; k++) {
+      fbOwner_[k] = std::clamp((int)*q++ - 1, -1, 1);
+      fbTime_[k] = snes_.frameCount() - u32();
+    }
+  }
+  for (BubShot& b : bubHist_) b.on = false;
   for (int k = 0; k < 10; k++) {
     p2Plat_[k] = 0xff;
     p2Coll_[k] = 0;
@@ -960,6 +1024,7 @@ void Smb1Engine::coopLoad(const uint8_t* p, size_t n) {
   // last frame's before the load were compared, and both were Mario's.)
   saveSprites(0, snes_.wram[0x0B45]);
   saveSprites(1, kP2Oam);
+  latchShown();  // (... and shown so, from the first frame)
   // (as last seen: the state's, not the frame's before the load)
   lastInterval_ = snes_.wram[0x0787];
   lastP2Inj_ = p2_[varIndex(0x07AE)];
@@ -967,10 +1032,29 @@ void Smb1Engine::coopLoad(const uint8_t* p, size_t n) {
 
 // A player's 8 sprites as just drawn (p: 0 the game's player, 1 the other),
 // to put back if another object's drawn over them (see coopPack_).
+// The sprite buffer to the PPU (the NMI, see oamUpload_): what's drawn in it
+// now is what the screen shows from its next row 0 (see coopLine).
+void Smb1Engine::latchShown() {
+  dmaDrawn_ = p2Drawn_;
+  std::copy(p2Tiles_, p2Tiles_ + 256, dmaTiles_);
+  dmaTileBase_ = p2TileBase_;
+  dmaTileWords_ = p2TileWords_;
+  std::memcpy(dmaSave_, sprSave_, sizeof dmaSave_);
+  std::copy(sprBase_, sprBase_ + 2, dmaBase_);
+  std::memcpy(dmaForm_, sprForm_, sizeof dmaForm_);
+  dmaLuigi_ = sprLuigi_;
+}
+
 void Smb1Engine::saveSprites(int p, uint8_t offset) {
   const uint8_t* w = snes_.wram;
   sprBase_[p] = offset / 4;
   sprFrame_[p] = snes_.frameCount();
+  // (His colours too: read as the picture came, on a busy frame that was in
+  // the other's turn, his variables in the game's player's: Luigi flashed
+  // with Mario's star, or in his fire colours.)
+  if (p == 0) sprLuigi_ = luigiLive_;
+  sprForm_[p][0] = p ? p2_[varIndex(0x0756)] : w[0x0756];
+  sprForm_[p][1] = p ? p2_[varIndex(0x07AF)] : w[0x07AF];
   for (int k = 0; k < 8; k++) {
     const int s = sprBase_[p] + k;
     std::copy(w + 0x0800 + 4 * s, w + 0x0804 + 4 * s, sprSave_[p][k]);
@@ -1003,7 +1087,7 @@ void Smb1Engine::coopObjBefore(int x) {
     p2Plat_[x] = 0xff;
     p2PlatId_[x] = id;
   }
-  if (!coop_ || !p2Valid_ || p2Out_ || p2Wait_ || w[0x000F] != 8 || !w[0x10 + x] || !rerunObject(id)) return;
+  if (!coop_ || !p2Valid_ || bub_ || p2Out_ || p2Wait_ || w[0x000F] != 8 || !w[0x10 + x] || !rerunObject(id)) return;
   std::copy(w, w + 0x2000, objBefore_.begin());
   coopObjSlot_ = x;
   coopObjPhase_ = 1;
@@ -1142,6 +1226,19 @@ bool Smb1Engine::holdScroll(int x, int pad) const {
   return x <= playerLeftLimit() + 4 && (idle_[pad] < 180 || !other);
 }
 
+// ... and how far the screen may go this turn, in px: to where it's held for
+// him (see smb1.cpp's scrollSet_). In either's turn the other is the one kept
+// aside ($p2_): in the game's player's his co-op brother, in his the game's.
+int Smb1Engine::coopScrollRoom() const {
+  if (!p2Valid_ || bub_ || p2Wait_ || p2Out_) return 255;
+  const bool his = coopMove_ == 1;
+  const int x = his ? p1Hold_[varIndex(0x0078)] * 256 + p1Hold_[varIndex(0x0219)] : p2X();
+  const int pad = his == (liveCtrl_ != 0) ? 1 : 0;
+  const int left = playerLeftLimit() + 4;
+  if (idle_[pad] >= 180 && !holdScroll(left, pad)) return 255;  // (left idle: brought along)
+  return std::clamp(x - left, 0, 255);
+}
+
 // Somewhere to bring one left idle to: the game's player (or Luigi, p2) on
 // his feet on the screen, or anywhere on it in water ([SwimmingFlag] $0704:
 // a swimmer never lands, and the screen waited for him for good). (The idle
@@ -1152,6 +1249,24 @@ bool Smb1Engine::coopStands(bool p2) const {
   auto v = [&](uint16_t a) { return p2 ? p2_[varIndex(a)] : ram(a); };
   if (v(0x00BB) != 1) return false;
   return v(0x0028) == 0 || (ram(0x0704) != 0 && v(0x0028) <= 2);
+}
+
+// The game has two fireball slots, made for one player: a throw takes the
+// slot [FireballCounter] points at, if it's free. Shared by two fiery
+// brothers, whoever threw last held both and the other couldn't throw till
+// one burnt out. Here: either free slot; and with both taken by the other
+// brother, the older of his two (one bursting first) is his to have: so each
+// always has one, one alone throwing as many as the game lets one player.
+int Smb1Engine::fireSlot(int who) const {
+  const uint8_t* w = snes_.wram;
+  const int c = w[0x06CE] & 1;
+  if (!w[0x33 + c]) return c;
+  if (!w[0x33 + (c ^ 1)]) return c ^ 1;
+  const int other = who ^ 1;
+  if (fbOwner_[0] != other || fbOwner_[1] != other) return -1;  // (one his own already, or not known)
+  const bool burst0 = w[0x33] & 0x80, burst1 = w[0x34] & 0x80;
+  if (burst0 != burst1) return burst0 ? 0 : 1;
+  return fbTime_[0] <= fbTime_[1] ? 0 : 1;
 }
 
 bool Smb1Engine::coopExec(uint32_t pc) {
@@ -1208,12 +1323,15 @@ bool Smb1Engine::coopExec(uint32_t pc) {
       still_[k] = (k ? pad2_ : pad1_) ? 0 : std::min(still_[k] + 1, 1u << 20);  // (kept when brought along)
     }
     coopBringIdle();
-    coopIdleSafe();
+    bubbleShot();
+    bubbleCheck();
+    bumpCheck();
     // (Who leads is settled once, here, for both turns: compared before and
     // after Mario moved, a step apart each thought the other led, and the
     // screen stood still.)
-    p2Leads_ = p2Valid_ && p2X() > ram(0x0078) * 256 + ram(0x0219);
-    lockForced_ = coop_ && p2Valid_ && !p2Wait_ && !p2Out_ && w[0x000F] == 8 && w[0x0723] == 0 &&
+    // (one in a bubble: the screen goes by the other alone)
+    p2Leads_ = p2Valid_ && !bub_ && p2X() > ram(0x0078) * 256 + ram(0x0219);
+    lockForced_ = coop_ && p2Valid_ && !bub_ && !p2Wait_ && !p2Out_ && w[0x000F] == 8 && w[0x0723] == 0 &&
                   (p2Leads_ || holdScroll(p2X(), liveCtrl_ ? 0 : 1));
     if (lockForced_) w[0x0723] = 1;
     coopEdge_ = lockForced_;
@@ -1275,6 +1393,8 @@ bool Smb1Engine::coopExec(uint32_t pc) {
     coopEdge_ = false;
     for (int i = 0; i < kHitKeepCount; i++) preLoop_[i] = w[kHitKeep[i]];
     if (!coop_) return false;
+    // (a bubble: over when the game moves on to another scene, or he's out)
+    if (bub_ && (w[0x000F] != 8 || w[0x0770] != 1 || !p2Valid_ || p2Out_ || p2Wait_)) bubblePop(false);
     // Mario down a hole while Luigi plays on: back beside Luigi (a life),
     // what the fall set up undone (the death music, the screen's lock). (Not
     // from a cloud area: that fall takes him back to the level.)
@@ -1373,6 +1493,15 @@ bool Smb1Engine::coopExec(uint32_t pc) {
     }
     if (task != 8 || p2Out_) return false;  // (changing size, blinking: he waits; out of lives: out)
     if (p2Wait_) {  // (lost a life: back once the other is on his feet)
+      if (bubble && !restWait_) {
+        // (Bubbles: back a moment later in one, beside the other, wherever he is)
+        if (++bubWait_ < kBubBack || (int8_t)w[0x00BB] != 1) return false;
+        bubWait_ = 0;
+        p2Return();
+        const int gx = w[0x0078] * 256 + w[0x0219];
+        bubbleStart(gx + (w[0x0202] != 2 ? -26 : 26), std::max(20, (int)w[0x0237] - 40));
+        return false;
+      }
       if (!p2CanReturn()) return false;
       p2Return();
     }
@@ -1386,6 +1515,10 @@ bool Smb1Engine::coopExec(uint32_t pc) {
       } else {
         p2Lose();
       }
+      return false;
+    }
+    if (bub_) {  // (in a bubble: that instead of his turn)
+      bubbleFrame();
       return false;
     }
     p2Timers();
@@ -1426,7 +1559,7 @@ bool Smb1Engine::coopExec(uint32_t pc) {
         swapRoles();  // (the other plays on; the dead one back beside him)
         p2Lose();
       }
-      if (!coop_ || !p2Valid_ || p2Out_ || w[0x000F] != 8 || w[0x0747]) return false;
+      if (!coop_ || !p2Valid_ || bub_ || p2Out_ || w[0x000F] != 8 || w[0x0747]) return false;
       for (int i = 0; i < kHitKeepCount; i++) hitHold_[i] = w[kHitKeep[i]];
       std::copy(w + 0x11E0, w + 0x1200, palHold_);  // (Mario's palette: a hit reloads it from Luigi's state)
       coopRegs_[0] = r.a;
@@ -1485,7 +1618,7 @@ bool Smb1Engine::coopExec(uint32_t pc) {
     return true;
   }
   if (pc == coopLoop_) {
-    if (!coop_ || !p2Valid_ || p2Out_ || p2Wait_) return false;
+    if (!coop_ || !p2Valid_ || bub_ || p2Out_ || p2Wait_) return false;
     const uint8_t want = snes_.peek((coopLoop_ & 0xff0000) | (uint16_t)(snes_.peek16(coopLoop_ + 4) + (r.y & 0xff)));
     const bool game = w[0x0237] == want && w[0x0028] == 0;
     const bool other = p2_[varIndex(0x0237)] == want && p2_[varIndex(0x0028)] == 0;
@@ -1506,7 +1639,7 @@ bool Smb1Engine::coopExec(uint32_t pc) {
       coopWhirlPhase_ = 0;
       return false;
     }
-    if (!coop_ || !p2Valid_ || p2Out_ || p2Wait_ || w[0x000F] != 8 || w[0x005C] != 0) return false;
+    if (!coop_ || !p2Valid_ || bub_ || p2Out_ || p2Wait_ || w[0x000F] != 8 || w[0x005C] != 0) return false;
     p2_[varIndex(0x027D)] = 0;
     if (w[0x0747]) return false;  // ([TimerControl]: the game's leaves before the loop)
     coopRegs_[0] = r.a;
@@ -1524,6 +1657,31 @@ bool Smb1Engine::coopExec(uint32_t pc) {
     r.pc = (uint16_t)coopWhirl_;
     return true;
   }
+  if (pc == coopFirePre_) {
+    // Before the game's fireball step (its player's throw, see fireSlot):
+    // [FireballCounter] at the slot his throw is to take, emptied if it's
+    // one taken over; the slots' states kept, to tell his throw after it.
+    fbPreSet_ = false;
+    if (!coop_ || !p2Valid_) return false;
+    const int me = luigiLive_ ? 1 : 0;
+    if (w[0x0756] == 2 && (w[0x000A] & 0x40) && !(w[0x000D] & 0x40) && w[0x00BB] == 1 && !w[0x0714] && w[0x0028] != 3) {
+      const int k = fireSlot(me);
+      if (k >= 0) {
+        w[0x33 + k] = 0;
+        w[0x06CE] = (uint8_t)((w[0x06CE] & ~1) | k);
+      }
+    }
+    fbPre_[0] = w[0x33];
+    fbPre_[1] = w[0x34];
+    fbPreSet_ = true;
+    return false;
+  }
+  if (pc == coopFire_ && coopFirePhase_ != 1 && fbPreSet_) {
+    // (the game's player's throw, just made: his)
+    fbPreSet_ = false;
+    for (int k = 0; k < 2; k++)
+      if (!fbPre_[k] && w[0x33 + k]) fbOwner_[k] = luigiLive_ ? 1 : 0, fbTime_[k] = snes_.frameCount();
+  }
   if (pc == coopFire_) {
     // After the game's fireball step (Mario's throw; both fireballs moved,
     // but only while Mario has fire power): Luigi's throw, as the game would
@@ -1536,16 +1694,21 @@ bool Smb1Engine::coopExec(uint32_t pc) {
       coopFireSwap_ = false;
     } else {
       coopFireN_ = coopFireI_ = 0;
-      if (!coop_ || !p2Valid_ || p2Out_ || w[0x000F] != 8) return false;
+      if (!coop_ || !p2Valid_ || bub_ || p2Out_ || w[0x000F] != 8) return false;
       int thrown = -1;
-      const int x = w[0x06CE] & 1;  // [FireballCounter]
-      if (p2_[varIndex(0x0756)] == 2 && (p2Buttons_[0] & 0x40) && !(p2PrevAB_ & 0x40) && !w[0x33 + x] &&
-          p2_[varIndex(0x00BB)] == 1 && !p2_[varIndex(0x0714)] && p2_[varIndex(0x0028)] != 3) {
+      const int him = luigiLive_ ? 0 : 1;
+      const int x = p2_[varIndex(0x0756)] == 2 && (p2Buttons_[0] & 0x40) && !(p2PrevAB_ & 0x40) &&
+                            p2_[varIndex(0x00BB)] == 1 && !p2_[varIndex(0x0714)] && p2_[varIndex(0x0028)] != 3
+                        ? fireSlot(him)
+                        : -1;  // (the slot: see fireSlot)
+      if (x >= 0) {
         w[0x1603] = 0x06;    // (the fireball's sound)
         w[0x33 + x] = 0x02;  // [Fireball_State]: to start from the player
         p2_[varIndex(0x0711)] = p2_[varIndex(0x070C)];                 // [FireballThrowingTimer]
         p2_[varIndex(0x0789)] = (uint8_t)(p2_[varIndex(0x070C)] - 1);  // [PlayerAnimTimer]
-        w[0x06CE]++;
+        w[0x06CE] = (uint8_t)(((w[0x06CE] & ~1) | x) + 1);           // [FireballCounter]: on past it
+        fbOwner_[x] = him;
+        fbTime_[x] = snes_.frameCount();
         thrown = x;
       }
       if (w[0x0756] < 2)
@@ -1591,7 +1754,7 @@ bool Smb1Engine::coopExec(uint32_t pc) {
     };
     const uint16_t ret = (uint16_t)(coopHammer_ - 1);
     if (coopHamPhase_ == 0) {
-      if (!coop_ || !p2Valid_ || p2Out_ || p2Wait_ || w[0x000F] != 8 || (r.x & 0xff) >= 16) return false;
+      if (!coop_ || !p2Valid_ || bub_ || p2Out_ || p2Wait_ || w[0x000F] != 8 || (r.x & 0xff) >= 16) return false;
       coopHamSlot_ = r.x & 0xff;
       coopHamPhase_ = 1;
       for (int i = 0; i < kHitKeepCount; i++) hamPre_[i] = w[kHitKeep[i]];  // (a death's set-up, undone below)
@@ -1663,6 +1826,7 @@ bool Smb1Engine::coopExec(uint32_t pc) {
         // (the sound chip from before the death: the game's own death may have
         // sent the tune already, at the last frame's end)
         apuSnap_ = lastApu_;
+        msuSnap_ = lastMsu_;
         musicTrack_ = lastTrack_;
         w[0x1602] = 0x09;
         musicBack_ = 160;  // (the tune's length)
@@ -1671,9 +1835,21 @@ bool Smb1Engine::coopExec(uint32_t pc) {
     }
     if (coop_ && musicBack_ == 0 && w[0x1602] == 0 && w[0x1606] != 0x09) {
       lastApu_ = snes_.apu.saveState();
+      if (snes_.msu) lastMsu_ = snes_.msu->saveState();
+      else lastMsu_.clear();
       lastTrack_ = w[0x1606];
     }
-    if (musicBack_ > 0 && w[0x000F] != 8) musicBack_ = 0;
+    // (Out of play: over, but for a pipe or a vine ([GameEngineSubroutine]
+    // 1-3, the new area's start 0 and 7): the tune ended in there, and the
+    // area's music, not sent again for one with the same, never came back:
+    // silence till the next death.)
+    if (musicBack_ > 0 && w[0x000F] != 8 && (w[0x0770] != 1 || !(w[0x000F] <= 3 || w[0x000F] == 7))) musicBack_ = 0;
+    // (Something else sent since the tune, the new area's own music or a
+    // star's: that goes on.)
+    if (musicBack_ > 0 && musicBack_ < 150 && w[0x1606] != 0x09 && !w[0x1602]) {
+      musicBack_ = 0;
+      apuSnap_.clear();
+    }
     const bool back = musicBack_ > 0 && --musicBack_ == 0;
     // (The tune over with the game's player starred: his star's music again;
     // its end brings the area's back. It was silent until then.)
@@ -1700,6 +1876,7 @@ bool Smb1Engine::coopExec(uint32_t pc) {
       if (snes_.apu.loadState(apuSnap_.data(), apuSnap_.size())) {
         snes_.apu.setCycles(now);
         w[0x1606] = musicTrack_;
+        if (snes_.msu && !msuSnap_.empty()) snes_.msu->loadState(msuSnap_.data(), msuSnap_.size());  // (the pack's track too)
         apuSnap_.clear();
         return false;
       }
@@ -1895,6 +2072,13 @@ bool Smb1Engine::coopExec(uint32_t pc) {
   if (pc == coopLeftHi_) {
     // (Luigi across the left edge: his own sprites' bit 8, not Mario's; that
     // cut Mario in half, his left column 256 px away.)
+    // (... and going out over the 4:3 screen's right edge (one ahead, the
+    // screen held for the other), not its left: nothing of him is past the
+    // left one. His left half stood by itself at the other side.)
+    if (coop_ && extR_ > 0 && (int8_t)w[0x0078] * 256 + w[0x0219] - cam16_ > 128) {
+      r.pc = (uint16_t)(coopLeftHi_ + 14);  // (its RTS)
+      return true;
+    }
     if (coopDrawPhase_ != 1) return false;
     const int o = 0x0C00 + w[0x0B45];
     for (int k = 0; k < 4; k++) w[o + 8 * k] = 1;
@@ -1991,37 +2175,41 @@ void Smb1Engine::coopLine(Ppu& ppu, int row) {
     }
   };
   if (row == 0) {
-    // (The game's logic runs during the top of the next frame: at its row 0
-    // what it drew last is what the OAM shows. With a frame's delay here his
-    // tiles lagged his sprites, big Luigi's poses breaking up.)
-    p2Shown_ = coop_ && p2Drawn_;
-    std::copy(p2Tiles_, p2Tiles_ + 256, ppu.objAltTiles);
-    ppu.objAltTileBase = p2TileBase_;
-    ppu.objAltTileWords = p2TileWords_;
-    if (p2Shown_) colours(!luigiLive_, p2_[varIndex(0x0756)], p2_[varIndex(0x07AF)], ppu.objAltColors);
-    liveLuigiShown_ = coop_ && luigiLive_ && !lostLevels_;
+    // (What the OAM shows is what was drawn when the sprite buffer last went
+    // to it, in the NMI (see latchShown). With a frame's delay here his tiles
+    // lagged his sprites, big Luigi's poses breaking up; taken as row 0 came,
+    // a quick frame (his turn skipped, in a bubble) had begun drawing anew
+    // before it: not drawn yet, his entries showed the game's art (big Mario
+    // in his bubble).)
+    p2Shown_ = coop_ && dmaDrawn_;
+    if (coop_ && p2Drawn_ != dmaDrawn_) lateRows_ += dmaDrawn_ ? 1 : 0x10000;
+    std::copy(dmaTiles_, dmaTiles_ + 256, ppu.objAltTiles);
+    ppu.objAltTileBase = dmaTileBase_;
+    ppu.objAltTileWords = dmaTileWords_;
+    if (p2Shown_) colours(!dmaLuigi_, dmaForm_[1][0], dmaForm_[1][1], ppu.objAltColors);
+    liveLuigiShown_ = coop_ && dmaLuigi_ && !lostLevels_;
     if (coop_ && lostLevels_) {
       // (The Lost Levels colours its player as the character he is, but
       // after a swap keeps the other's colours a moment (Mario in Luigi's):
       // his own while the palette is the other's, the game's after.)
       const int pal = (ram(0x0800 + ram(0x0B45) + 3) >> 1) & 7;
       const uint16_t* cg = &ppu.cgram[128 + pal * 16];
-      for (uint32_t other : {luigiLive_ ? kMarioPal : kLuigiPal, luigiLive_ ? kMarioFire : kLuigiFire}) {
+      for (uint32_t other : {dmaLuigi_ ? kMarioPal : kLuigiPal, dmaLuigi_ ? kMarioFire : kLuigiFire}) {
         bool same = true;
         for (int i = 1; i < 16 && same; i++)
           same = cg[i] == (uint16_t)(snes_.peek(other + 2 * i) | snes_.peek(other + 2 * i + 1) << 8);
         liveLuigiShown_ = liveLuigiShown_ || same;
       }
     }
-    if (liveLuigiShown_) colours(luigiLive_, ram(0x0756), ram(0x07AF), ppu.objAlt2Colors);
+    if (liveLuigiShown_) colours(dmaLuigi_, dmaForm_[0][0], dmaForm_[0][1], ppu.objAlt2Colors);
     // (Only the entries that still hold the player's sprites, as drawn (tile
     // and attributes): the pause menu's box, drawn into them, took his
     // colours and tiles, dark patches across it.)
     auto held = [&](int p) {
       uint64_t bits = 0;
       for (int k = 0; k < 8; k++) {
-        const int s = sprBase_[p] + k;
-        if (s < 64 && ppu.oam[4 * s + 2] == sprSave_[p][k][2] && ppu.oam[4 * s + 3] == sprSave_[p][k][3])
+        const int s = dmaBase_[p] + k;
+        if (s < 64 && ppu.oam[4 * s + 2] == dmaSave_[p][k][2] && ppu.oam[4 * s + 3] == dmaSave_[p][k][3])
           bits |= 1ull << s;
       }
       return bits;
@@ -2029,9 +2217,8 @@ void Smb1Engine::coopLine(Ppu& ppu, int row) {
     altBits_ = p2Shown_ ? held(1) : 0;
     alt2Bits_ = liveLuigiShown_ ? held(0) : 0;
     // The level card (see coopPack_): Mario's head a head's width left,
-    // Luigi's where it was (the same tiles, his colours), in free entries.
-    // (Luigi's own head drawn by the game: the copy is Mario's, on the left,
-    // in Mario's tiles and colours.) The game draws the head once and sends
+    // Luigi's where it was; the game draws its player's, the copy (in free
+    // entries) is the other's, in his own head's tiles and his colours. The game draws the head once and sends
     // its OAM copy each frame: done to what's sent (the PPU's), again
     // whenever it's sent afresh.
     const bool card = coop_ && snes_.frameCount() - cardFrame_ <= 1;
@@ -2060,16 +2247,14 @@ void Smb1Engine::coopLine(Ppu& ppu, int row) {
         }
       }
       altBits_ = alt2Bits_ = 0;
-      if (cardLuigi_) {
-        const uint32_t head = 0x0A9A00;  // (Mario's head)
-        for (int i = 0; i < 128; i++)
-          ppu.objAltTiles[i] = (uint16_t)(snes_.peek(head + 2 * i) | snes_.peek(head + 2 * i + 1) << 8);
-        ppu.objAltTileBase = (uint16_t)(ram(0x0295) | ram(0x0296) << 8);
-        ppu.objAltTileWords = 128;
-        colours(false, 0, 0, ppu.objAltColors);
-      } else {
-        colours(true, 0, 0, ppu.objAlt2Colors);
-      }
+      // (the copy the other's head, in his own tiles: Mario's $0A:9A00,
+      // Luigi's $0A:DA00, and colours)
+      const uint32_t head = cardLuigi_ ? 0x0A9A00 : 0x0ADA00;
+      for (int i = 0; i < 128; i++)
+        ppu.objAltTiles[i] = (uint16_t)(snes_.peek(head + 2 * i) | snes_.peek(head + 2 * i + 1) << 8);
+      ppu.objAltTileBase = (uint16_t)(ram(0x0295) | ram(0x0296) << 8);
+      ppu.objAltTileWords = 128;
+      colours(!cardLuigi_, 0, 0, ppu.objAltColors);
     }
     cardShown_[0] = card ? cardBits_[0] : 0;
     cardShown_[1] = card ? cardBits_[1] : 0;
@@ -2078,8 +2263,8 @@ void Smb1Engine::coopLine(Ppu& ppu, int row) {
       const uint64_t h = held(p);
       heldNeed_[p] = heldHave_[p] = 0;
       for (int k = 0; k < 8; k++) {
-        const int s = sprBase_[p] + k;
-        if (sprSave_[p][k][1] >= 0xE0 || s >= 64) continue;
+        const int s = dmaBase_[p] + k;
+        if (dmaSave_[p][k][1] >= 0xE0 || s >= 64) continue;
         heldNeed_[p]++;
         if (h >> s & 1) heldHave_[p]++;
       }
@@ -2087,6 +2272,284 @@ void Smb1Engine::coopLine(Ppu& ppu, int row) {
   }
   ppu.objAltMask[0] |= altBits_;
   ppu.objAlt2Mask[0] |= alt2Bits_;
-  (cardLuigi_ ? ppu.objAltMask : ppu.objAlt2Mask)[0] |= cardShown_[0];
-  (cardLuigi_ ? ppu.objAltMask : ppu.objAlt2Mask)[1] |= cardShown_[1];
+  ppu.objAltMask[0] |= cardShown_[0];
+  ppu.objAltMask[1] |= cardShown_[1];
+}
+
+// ---- Bubbles (the co-op option)
+// A brother left behind (idle 3 s at the screen's left edge while the other
+// goes on, or dragged along it 1.5 s), back after losing a life, or asking
+// for it (L / R, newly pressed): in a bubble, as the one kept aside (the
+// game's player hands over first). His turn isn't run, only his drawing;
+// nothing meets him (enemies, lifts, hammers, whirlpools), the screen goes
+// by the other alone. It floats to just behind and above the other, through
+// walls, bobbing, kept on the screen. B or A pops it (not inside a wall:
+// held till it's clear), or the other touching it; out with a hop and a
+// moment's blinking. Replaces bringing one left idle (see coopBringIdle).
+
+// (role 0: the game's player; 1: the one kept aside)
+bool Smb1Engine::bubCan(int role) const {
+  const uint8_t* w = snes_.wram;
+  if (!bubble || bub_ || !coop_ || !p2Valid_ || p2Out_ || p2Wait_ || p2_.empty() || w[0x000F] != 8 || w[0x0770] != 1)
+    return false;
+  // (both on the screen, neither dying nor changing size; the one left
+  // playing able to: on his feet or not, but in play)
+  auto v = [&](int r, uint16_t a) { return r ? p2_[varIndex(a)] : w[a]; };
+  for (int r = 0; r < 2; r++)
+    if (v(r, 0x00BB) != 1 && !(r == role && v(r, 0x00BB) == 2)) return false;
+  return !w[0x0747] && !w[0x070B];
+}
+
+// ---- Brothers Collide (the option)
+// Once a frame before the turns ($00:coopCall_), where the last frame left
+// them: one coming down onto the other's head, his feet past its top since
+// the last frame and the two side by side within 12 px, bounces off it as
+// off an enemy he stomps ([Player_Y_Speed] $FC, jumping, the stomp's sound);
+// the other goes on as he was. Not climbing, swimming, in a pipe, a bubble or
+// out of play.
+void Smb1Engine::bumpCheck() {
+  uint8_t* w = snes_.wram;
+  if (!collide || bub_ || !coop_ || !p2Valid_ || p2Out_ || p2Wait_ || p2_.empty() || w[0x000F] != 8 || w[0x0770] != 1 ||
+      w[0x0704] || w[0x0747]) {
+    bumpFeet_[0] = bumpFeet_[1] = -1;
+    return;
+  }
+  auto v = [&](int r, uint16_t a) -> uint8_t& { return r ? p2_[varIndex(a)] : w[a]; };
+  int x[2], feet[2], head[2];
+  bool ok = true;
+  for (int r = 0; r < 2; r++) {
+    // (on the screen's rows, not climbing, not dying)
+    if (v(r, 0x00BB) != 1 || v(r, 0x0028) == 3) ok = false;
+    x[r] = v(r, 0x0078) * 256 + v(r, 0x0219);
+    const int y = v(r, 0x0237);
+    feet[r] = y + 32;
+    // (small, or big crouching: the lower 16 px)
+    head[r] = y + ((v(r, 0x0754) || v(r, 0x0714)) ? 16 : 0);
+  }
+  if (ok)
+    for (int a = 0; a < 2; a++) {
+      const int b = 1 - a;
+      if ((int8_t)v(a, 0x00A0) <= 0 || bumpFeet_[a] < 0 || std::abs(x[a] - x[b]) >= 12) continue;
+      if (feet[a] < head[b] || bumpFeet_[a] > head[b] + 4 || feet[a] > head[b] + 12) continue;
+      v(a, 0x00A0) = 0xFC;
+      v(a, 0x043C) = 0;
+      v(a, 0x0237) = (uint8_t)std::max(0, head[b] - 32);
+      v(a, 0x0028) = 1;
+      w[0x1600] = 0x02;  // (the stomp)
+      feet[a] = head[b];
+      bumps_++;
+      break;
+    }
+  for (int r = 0; r < 2; r++) bumpFeet_[r] = ok ? feet[r] : -1;
+}
+
+// Once a frame before the turns ($00:coopCall_): who wants one.
+void Smb1Engine::bubbleCheck() {
+  uint8_t* w = snes_.wram;
+  for (int k = 0; k < 2; k++) {
+    bubNew_[k] = (uint16_t)(snes_.input[k] & ~bubPrevIn_[k]);
+    bubPrevIn_[k] = snes_.input[k];
+  }
+  if (!bubble || bub_ || !coop_ || !p2Valid_ || p2Out_ || p2Wait_ || p2_.empty() || w[0x000F] != 8 || w[0x0770] != 1) {
+    bubPin_[0] = bubPin_[1] = 0;
+    return;
+  }
+  const int gIn = liveCtrl_ ? 1 : 0, pIn = 1 - gIn;  // (each role's SNES controller)
+  const int gPad = liveCtrl_ ? 1 : 0, pPad = 1 - gPad;  // (... and its idle count's)
+  int want = -1;
+  if (bubNew_[pIn] & (kPadL | kPadR)) want = 1;
+  else if (bubNew_[gIn] & (kPadL | kPadR)) want = 0;
+  const int left = playerLeftLimit();
+  const int gx = w[0x0078] * 256 + w[0x0219], px = p2X();
+  // (at the left edge, the other well on: idle there, or held there a while)
+  const bool pEdge = px <= left + 4 && gx > px + 32, gEdge = gx <= left + 4 && px > gx + 32;
+  bubPin_[1] = pEdge ? bubPin_[1] + 1 : 0;
+  bubPin_[0] = gEdge ? bubPin_[0] + 1 : 0;
+  if (want < 0 && pEdge && (idle_[pPad] >= 180 || bubPin_[1] >= kBubPinned)) want = 1;
+  if (want < 0 && gEdge && (idle_[gPad] >= 180 || bubPin_[0] >= kBubPinned)) want = 0;
+  // (idle, falling into a hole: caught)
+  auto falling = [&](int r) {
+    auto v = [&](uint16_t a) { return r ? p2_[varIndex(a)] : w[a]; };
+    return v(0x00BB) == 1 && v(0x0237) >= 0xD0 && v(0x0028) != 0;
+  };
+  if (want < 0 && idle_[pPad] >= 180 && idle_[gPad] < 180 && falling(1)) want = 1;
+  if (want < 0 && idle_[gPad] >= 180 && idle_[pPad] < 180 && falling(0)) want = 0;
+  if (want < 0 || !bubCan(want)) return;
+  if (want == 0) swapRoles();  // (the one bubbled always the one kept aside)
+  bubPin_[0] = bubPin_[1] = 0;
+  bubbleStart(p2X(), std::min<int>(p2_[varIndex(0x0237)], 0xC0));
+}
+
+void Smb1Engine::bubbleStart(int x, int y) {
+  bub_ = true;
+  bubX_ = x;
+  bubY_ = y;
+  bubT_ = 0;
+  bubMade_++;
+  snes_.wram[0x1600] = 0x0E;  // (a swim stroke's: a bubbly sound, as Super Mario World's)
+  bubbleApply();
+}
+
+// (him in it: where it is, bobbing, still, facing the other, not blinking)
+void Smb1Engine::bubbleApply() {
+  const uint8_t* w = snes_.wram;
+  const int gx = w[0x0078] * 256 + w[0x0219];
+  const int bob = (int)std::lround(3.0 * std::sin(bubT_ * 0.1));
+  auto set = [&](uint16_t a, int v) { p2_[varIndex(a)] = (uint8_t)v; };
+  set(0x0078, bubX_ >> 8);
+  set(0x0219, bubX_ & 0xff);
+  set(0x0237, std::clamp(bubY_ + bob, 0, 0xEF));
+  set(0x00BB, 1);
+  set(0x0028, 0);  // (standing: his pose)
+  for (uint16_t a : {0x005D, 0x00A0, 0x0700, 0x0705}) set(a, 0);
+  set(0x0202, gx >= bubX_ ? 1 : 2);  // [PlayerFacingDir]
+  set(0x07AE, 0);
+  p2Box_[2] = 0;  // (his box from his new place: see swapPlayers)
+}
+
+void Smb1Engine::bubblePop(bool hop) {
+  if (!bub_) return;
+  bub_ = false;
+  bubPops_++;
+  if (!hop || p2_.empty()) return;
+  snes_.wram[0x1600] = 0x02;     // (a stomp's: the pop)
+  p2_[varIndex(0x0028)] = 1;     // (in the air)
+  p2_[varIndex(0x00A0)] = 0xFC;  // (a hop)
+  p2_[varIndex(0x07AE)] = 0x10;  // (blinking a moment: not hurt coming out onto something)
+  lastP2Inj_ = 0x10;
+}
+
+// (a metatile the game would stand its player on there: see climbTop_; a
+// hidden block counts)
+bool Smb1Engine::landAt(int px, int py) const {
+  const int m = metatile(px, py);
+  if (m <= 0) return false;
+  if (!solidOk_) return true;
+  return m != coinMt_[0] && m != coinMt_[1] && m < climbTop_[m >> 6];
+}
+
+// (nothing solid where he'd come out: both sides of him, his head (big) to
+// his feet)
+bool Smb1Engine::bubbleFree(int x, int y, bool big) const {
+  for (int dx : {3, 12})
+    for (int dy : {2, 16, 30}) {
+      if (dy == 2 && !big) continue;
+      if (landAt(x + dx, y + dy)) return false;
+    }
+  return true;
+}
+
+// (the nearest free place for him within reach px, up and down first: true,
+// and x / y moved there; false none)
+bool Smb1Engine::bubbleSpot(int& x, int& y, bool big, int reach) const {
+  const int left = playerLeftLimit(), right = camera() + 256 + extR_ - 16;
+  const auto ok = [&](int cx, int cy) { return cx >= left && cx <= right && cy >= 0 && cy <= 0xC0 && bubbleFree(cx, cy, big); };
+  if (ok(x, y)) return true;
+  for (int r = 2; r <= reach; r += 2)
+    for (const auto& d : {std::make_pair(0, -1), std::make_pair(0, 1), std::make_pair(-1, 0), std::make_pair(1, 0),
+                          std::make_pair(-1, -1), std::make_pair(1, -1), std::make_pair(-1, 1), std::make_pair(1, 1)})
+      if (ok(x + d.first * r, y + d.second * r)) {
+        x += d.first * r;
+        y += d.second * r;
+        return true;
+      }
+  return false;
+}
+
+// His turn, in a bubble: it floats to the other; popped by his B or A, or the other's touch.
+void Smb1Engine::bubbleFrame() {
+  const uint8_t* w = snes_.wram;
+  bubT_++;
+  const int gx = w[0x0078] * 256 + w[0x0219], gy = w[0x0237];
+  const bool gRight = w[0x0202] != 2;
+  int tx = gx + (gRight ? -26 : 26);
+  const int left = playerLeftLimit(), right = camera() + 256 + extR_;
+  if (tx < left + 4 || tx > right - 28) tx = gx;  // (above him where behind is off the screen: a jump reaches it)
+  // (above where he last stood: not rising with each jump, so he can jump up into it)
+  if (w[0x0028] == 0 || bubT_ == 1) bubGroundY_ = gy;
+  int ty = std::max(bubGroundY_ - 30, 20);
+  const bool big = p2_[varIndex(0x0754)] == 0;
+  // (Over something solid there (a pipe beside the other, he held at the
+  // screen's edge): it can't be popped inside it, and stayed until the other
+  // went on (the QA's runs: 20 s and more). Up to the first free place.)
+  {
+    const int cx = std::clamp(tx, std::max(left, camera() - extL_ + 12), right - 28);
+    // (as far as over the status line: the other walking on the ceiling, 4-2's
+    // top; held at y 20, it was in the bricks)
+    for (int k = 0; k < 10 && ty > 0 && !bubbleFree(cx, ty, big); k++) ty = std::max(ty - 16, 0);
+  }
+  const auto step = [](int d) {
+    int s = d / 10;
+    if (s == 0 && d) s = d > 0 ? 1 : -1;
+    return std::clamp(s, -3, 3);
+  };
+  bubX_ += step(tx - bubX_);
+  bubY_ += step(ty - bubY_);
+  bubX_ = std::clamp(bubX_, std::max(left, camera() - extL_ + 12), right - 28);
+  bubY_ = std::clamp(bubY_, 0, 0xB8);
+  bubbleApply();
+  const int pIn = liveCtrl_ ? 0 : 1;
+  const bool press = bubT_ > kBubGrace && (bubNew_[pIn] & (kPadA | kPadB));
+  const int dx = (gx + 8) - (bubX_ + 8), dy = (gy + 20) - (bubY_ + 20);
+  const bool touch = bubT_ > kBubGrace && dx * dx + dy * dy < 24 * 24;
+  // (out at the nearest free place, a little way: not inside a wall)
+  int ox = bubX_, oy = p2_[varIndex(0x0237)];
+  const bool off = !bubble;  // (the option turned off with him in it: let out)
+  if ((press || touch || off) && bubbleSpot(ox, oy, big, off ? 96 : 16)) {
+    p2_[varIndex(0x0078)] = (uint8_t)(ox >> 8);
+    p2_[varIndex(0x0219)] = (uint8_t)ox;
+    p2_[varIndex(0x0237)] = (uint8_t)oy;
+    bubblePop(true);
+  }
+}
+
+// (where it's drawn: his middle, on the screen; kept a few frames, see drawBubble)
+void Smb1Engine::bubbleShot() {
+  for (int k = 2; k > 0; k--) bubHist_[k] = bubHist_[k - 1];
+  BubShot s;
+  s.on = bub_ && coop_ && p2Valid_ && !p2_.empty();
+  if (s.on) {
+    const bool small = p2_[varIndex(0x0754)] != 0;
+    s.x = p2X() - camera() + 8;
+    s.y = p2_[varIndex(0x0237)] + (small ? 24 : 16);
+  }
+  bubHist_[0] = s;
+}
+
+void Smb1Engine::drawBubble(uint32_t* frame, int height, int bright) const {
+  const BubShot& s = bubHist_[kBubDelay];
+  // (not under the pause menu: it hides the brothers, and the bubble stayed, empty)
+  if (s.on && !pauseUp_) drawCoopBubble(frame, s.x, s.y, height, bright);
+}
+
+std::string Smb1Engine::bubbleDebug() const {
+  char b[256];
+  // (testing: the game's player in his own colours. Super Mario Bros.: the
+  // game's palette is Mario's, Luigi's put over it when he's its player; 0:
+  // Mario shown in Luigi's, or Luigi not recoloured.)
+  int gcol = 1;
+  if (!lostLevels_ && coop_) {
+    const int row = (ram(0x0800 + ram(0x0B45) + 3) >> 1) & 7;
+    const uint16_t* cg = &snes_.ppu.cgram[128 + row * 16];
+    bool luigis = false;
+    for (uint32_t pal : {kLuigiPal, kLuigiFire}) {
+      bool same = true;
+      for (int i = 1; i < 16 && same; i++) same = cg[i] == (uint16_t)(snes_.peek(pal + 2 * i) | snes_.peek(pal + 2 * i + 1) << 8);
+      luigis = luigis || same;
+    }
+    if (!luigiLive_ && luigis) gcol = 0;
+    if (luigiLive_ && !liveLuigiShown_) gcol = 0;
+  }
+  snprintf(b, sizeof b, " bubble=%d at=%d,%d t=%d made=%u popped=%u pin=%d,%d wait=%d bumps=%u gcol=%d live=%d second=%d/%d seconds=%u", (int)bub_, bubX_, bubY_,
+           bubT_, bubMade_, bubPops_, bubPin_[0], bubPin_[1], bubWait_, bumps_, gcol, (int)luigiLive_, secondKind_, (int)secondOut_, seconds_);
+  char f[160];
+  // (testing: a brother's middle in something solid, 1: the game's player / the other)
+  const uint8_t* w = snes_.wram;
+  const bool gIn = coop_ && w[0x000F] == 8 && w[0x0770] == 1 && w[0x00BB] == 1 &&
+                   landAt(w[0x0078] * 256 + w[0x0219] + 8, w[0x0237] + 24);
+  const bool pIn = coop_ && p2Valid_ && !p2_.empty() && !bub_ && !p2Out_ && !p2Wait_ && w[0x000F] == 8 && w[0x0770] == 1 &&
+                   p2_[varIndex(0x00BB)] == 1 && landAt(p2X() + 8, p2_[varIndex(0x0237)] + 24);
+  snprintf(f, sizeof f, " fb=%d@%u,%d@%u emb=%d/%d nospot=%u vine=%06X vfix=%u", fbOwner_[0], fbTime_[0], fbOwner_[1], fbTime_[1],
+           (int)gIn, (int)pIn, bubNoSpot_, vineAt_, vineFixed_);
+  return std::string(b) + f;
 }

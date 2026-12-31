@@ -10,9 +10,14 @@ on:
     branches: [main, linux]
   pull_request:
   workflow_dispatch:
+    inputs:
+      beta:
+        description: Also publish it as the public beta pre-release
+        type: boolean
+        default: false
 
 permissions:
-  contents: write  # (the beta pre-release)
+  contents: write  # (the beta pre-release, when asked for)
 
 jobs:
   app:
@@ -63,10 +68,33 @@ jobs:
           name: SuperMarioAllStars-macOS
           path: SuperMarioAllStars-macOS.zip
 
-      # The beta pre-release (tag macos-beta), replaced by each build of the
-      # branch: a plain download link for testers. Not marked Latest.
+      # The packed app started on the runner (its own architecture), with no
+      # sound: the launcher's picture (it says the ROM isn't there) kept with
+      # the run.
+      - name: Start-up test
+        run: |
+          mkdir -p shots t
+          ditto -x -k SuperMarioAllStars-macOS.zip t
+          export SDL_AUDIODRIVER=dummy
+          "t/Super Mario All-Stars.app/Contents/MacOS/SuperMarioAllStars" --shot "$PWD/shots/launcher-mac.png" 6 &
+          pid=$!
+          for i in $(seq 90); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+          rc=0
+          if kill -0 $pid 2>/dev/null; then echo "::error::still running after 90 s"; kill -9 $pid; rc=1; else wait $pid || rc=$?; fi
+          cp "$HOME/Library/Application Support/SuperMarioAllStars/smas_port.log" shots/smas_port-mac.log && cat shots/smas_port-mac.log
+          test $rc = 0 && test -s shots/launcher-mac.png
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: startup-test-mac
+          path: shots
+          if-no-files-found: ignore
+
+      # The beta pre-release (tag macos-beta), only when a run started by hand
+      # asks for it: a plain download link for testers. Not marked Latest.
       - name: Beta pre-release
-        if: github.event_name == 'push'
+        if: github.event_name == 'workflow_dispatch' && inputs.beta
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}

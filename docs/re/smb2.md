@@ -539,3 +539,21 @@ CHR and palettes are whatever is currently in VRAM/CGRAM. Animated tiles are upd
   pages in most areas; its last drawn page can stop short. Cave walls repeat every 2.
 * The port draws left of x 0 from the loop (BG3; BG2 with a period), else repeats page 0
   where its first and last columns agree (drawn vs `$FF`), else mirrors it about x 0.
+
+## Changing character in play (SMB2 Character Switch, src/game/smb2.cpp switchFrame / setCharacter)
+
+* **Character** `$008F`: 0 Mario, 1 Peach, 2 Toad, 3 Luigi. The select screen's order is Mario, Luigi, Toad, Peach.
+* **Strengths**: 23 bytes at `$0548`, from ROM `$11:BA40 + peek($11:BA3C + char)`.
+* **Colours**: 32 bytes from ROM `$11:BA9C + 32*char` to `$12D0`, then to the mirror `$0C00` (the whole CGRAM is
+  mirrored at `$0B00-$0CFF`), then CGRAM 128-143. The mirror differs from `$12D0` while the star or a charged jump
+  flashes, and while he goes dark in a closing door. (**V**)
+* **L / R**: held in `$00F8` (mask `$30`). Not read in play: the only use is on the pause screen, L+R held with
+  Select (`$11:84F3`, to `$14:E39F`). (**V**: pressing them at random in all 7 worlds changes only the pad bytes.)
+
+* playerReachesEdge() (the port's, for the dimmed margins) runs over tiles (r, c) with c -1 / 16 meaning the row before / after: at the area's first and last tile that is outside its list (the Linux / Proton vine crash, fixed 2026-12-26).
+
+## Enemies the wide view has early (src/game/earlyhold.h, 2026-12-28)
+
+The console looks at the column `(camera + $118) & ~15` ahead and `(camera - $20) & ~15` behind, the side the player moves towards. The wide range finds an enemy up to a margin's width sooner; till the console's column gets there it keeps to its start (`takeEarly` at `$12:9EE6`, the slot just filled; turns between `$12:9CC0`, before the object's timers count, and `$12:9CFD`): Shy Guys, Porcupos, Snifits, Ostros, Bob-ombs, running Ninjis, walking Pansers and Autobombs pace, Tweeters hop in place. What an area's start looks at (24 columns from camera - `$30`) is let go at once, as on the console. Birds, Flurries, Trouters, Sparks and the like are as they were.
+
+Per object, slot X: X `$29`/`$15`, X fraction `$0408`, X speed `$3D`, way `$6F` (1 right, 2 left), Y `$33`/`$1F`, Y fraction `$0412`, Y speed `$47`, collision `$5B` (bit 2: on the ground), timer `$86` (a Bob-omb's fuse: it stands still while held), carried `$A8`.

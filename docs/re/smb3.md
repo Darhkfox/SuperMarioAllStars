@@ -20,7 +20,7 @@ Controller mirrors use NES bit order: `$17` = held, `$18` = newly pressed. A=`$8
 |---|---|---|
 | `$0100` | NMI mode. `$20` title/menu; `$C0` world map, normal horizontal level, toad house, king's room, battle; `$80` vertical level; `$40` spade game; `$95` airship; `$00` briefly while a level loads (`$20:8544`). Dispatch is at `$20:F033`. | peeked in every state below |
 | `$0101` | IRQ/raster mode. `$20` title; `$00` normal status-bar split (map and levels); `$60` spade sliders; `$95` airship cloud bands; `$80` no split (battle arena). Other handlers exist for `$40/$A0/$55/$75` (dispatch `$20:F312`). | peeked |
-| `$070A` | **Level tileset**. `0` = world map (and the title). Levels use `1` plains, `2` fortress/king's room, `3` hills, `4` sky, `5` plant, `6` water, `7` toad house, `8` vertical pipe maze, `9` desert, `$0A` airship, `$0B` giant, `$0C` ice, `$0D` clouds, `$0E` underground, `$0F` spade game, `$12` 2P battle arena. `$10`/`$11` follow the NES meaning (N-spade / vs.) and are **unverified**. | observed 0,1,2,6,7,8,`$0A`,`$0F`,`$12` |
+| `$070A` | **Level tileset**. `0` = world map (and the title). Levels use `1` plains, `2` fortress/king's room, `3` hills, `4` sky, `5` plant, `6` water, `7` toad house, `8` vertical pipe maze, `9` desert, `$0A` airship, `$0B` giant, `$0C` ice, `$0D` clouds, `$0E` underground, `$0F` spade game, `$12` 2P battle arena. `$11` is the N-Spade card game's board (verified: map entry `$29:C10C` sets `$070A=$0F` and `$1042=2` for the intro room, the board then runs with `$070A=$11`, NMI `$C0`); `$10` is **unverified**. | observed 0,1,2,6,7,8,`$0A`,`$0F`,`$12` |
 | `$0425` | vertical level flag (`$10` = vertical; header byte 8 bit 4, set at `$20:99DF`) | 7-1 pipe maze = `$10` |
 | `$037A` | pause flag (≠0 = paused; the level loop then runs the pause menu `$29:EBF7`, see `$20:8E60`) | poke 1 freezes gameplay |
 | `$00BF` | player dying (≠0; 3 = time-up death) | diff at death |
@@ -148,6 +148,10 @@ Level header (11 bytes at the layout pointer, parsed at `$20:991A`):
 * **BG2** = background scenery. Map `$1000`, 64x64, chr `$2000`. It is a static 512-px-wide repeating pattern, not streamed in the levels checked (1-1, W5 fortress, airship). hofs `$0212/$0213`, vofs `$0218/$0219`. In plains, hofs = cam/2 (`$0212` holds the value) and vofs = `$0216` − `$0216`/4 (set at level load, `$20:996A`). Other background types (`$02BF`, `$0350`) use other rules (`$20:FCDF`-`$20:FEED`).
 * **BG3** = clouds. Map `$5000`, 32x64, so it repeats every 256 px. In plains (`$02BF=2`, `$20:FE4A`): hofs = camX/4 (also stored in `$0353/$0354`), vofs = camY − camY/8 + `$20`. Checked at camX=`$402`: BG2 hofs `$201`, BG3 hofs `$100`.
 * Screens: 1-1 has TM=`$15` (BG1, BG3, OBJ) and TS=`$13` (BG1, BG2, OBJ), CGWSEL=`$02`, CGADSUB=`$20`. BG2 shows only through the backdrop via colour math. Each tileset has its own shadow values `$0203-$0209` (CGWSEL, CGADSUB, COLDATA×3, TM, TS), written by `$20:F20B`.
+* 3-9's underwater half: CGADSUB `$24`, COLDATA 13,19,31 (its sky), so the water (BG3, 0,0,11) is added whole to the blocks (brown wood comes out pink) and to the sky colour (flat light blue). 4:3 the same: the game's own look. 3-1 has `$64` (halved) and 1,0,12: dark.
+* Boom-Boom ($4A-$4C) waits for the camera's low byte < 7 ($28:D901), sets it to 0 and holds the screen ($1EB8): his room ends with the screen he is on in the level list ($1B41...). bossWall() uses that from the way in (W7's first fortress: a wall one column thick, 16 columns of empty hall past it).
+* Picking a block up ($32, $23:D4C9; Y newly pressed): needs a free object slot of 0-4 ($23:D548), else nothing happens. kBlockGrab frees one when the wide view filled them (evictOptional, else evictUnseen).
+* $0681,X bits 0-1 = the object's rows off the screen, $0651,X bits 7-6 = its columns.
 * No windows and no HDMA in normal gameplay (`$2123-$2125=0`, TMW=0, HDMA mask `$0293=0`). There is **no NES-style left-column mask**.
 
 **Scroll / camera.** The NMI writes BG1 scroll at `$20:FCBF`.
@@ -375,6 +379,7 @@ bands in some levels; the same tileset can use different speeds (e.g. tileset `$
   * Their level data ends at the page. The port carries on their edge columns.
   * The toad house's black around its frame is BG1 tiles. The backdrop is purple through colour math, so the port masks the margins black.
   * The spade game (tileset `$0F`, NMI `$C0`) is a framed picture on black. Its white backdrop shows in blank margins, so the port carries on its edge pixels.
+  * Its room opens (iris, about 40 frames; the N-Spade's too) in NMI mode `$00` with tileset `$0F`, and the sliders fade in (30 frames) as tileset `$10` in mode `$C0`, before their own mode `$40`. The port keeps the wide view, black either side, through both (`spadeOpening`): at 4:3 the app's Side Borders show.
 * **Level ends:** centred on the game's screen, the wide view shows past a level's start and end. The auto-scroll bounds (`$27:86BC`) and the right-side death (`$23:C324`) then test the player against the view's edges clamped to the level (`0` .. `($22 + 1) * 256`), so he stays inside it.
 * **Screens that are 256-px compositions** (keep 4:3 or pillarbox):
   * title (`$0100=$20`), world map (BG2 frame, one map screen in VRAM), toad house (BG1 frame art), spade game (`$0101=$60` slider splits), king's room and message boxes, 2P battle arena (`$070A=$12`, no HUD)
@@ -388,15 +393,23 @@ bands in some levels; the same tileset can use different speeds (e.g. tileset `$
 * A self-renderer should read tile memory as it was at vblank, not live. Tile changes reach VRAM a frame after they reach RAM (§4), so live reads change the margins a frame before the 4:3 picture. The port copies `$7E2000`/`$7E4000` (`$1950` bytes each) in its frame-start hook.
 * The **hidden world select** (title state 7) is still in the ROM.
 * Title layers:
-  * BG1 holds the logo, the green hills cut by both screen edges, and the 1P/2P/Battle menu text.
+  * BG1 holds the logo, the green hills at both screen edges, and the 1P/2P/Battle menu text.
   * BG2 holds the sky, the mountains and the checkered floor, all repeating across the screen.
   * The hills reach about 45 px in from the edges, from line 97 (right) and 129 (left) down.
   * The logo's letters come within 36 px of the right edge down to line 100.
-  * The widescreen margins mirror BG1, line by line, as far as the shape touching the edge reaches
-    (allowing up to 16 px of sky first, for the hill tops). So the hills and the small swirl at
-    the left edge are mirrored, while the logo and menu text, clear of the edges, are not.
-  * A fixed 48 px mirror cut the hills off with a straight edge.
-  * BG2 carries on its edge pixel: mirroring left lines of the mountains' foot in the margins.
+  * The hills are whole columns, 4 tiles wide, each drawn half over its neighbour; the big ones stand with their
+    outer outline on the 4:3 picture's very edge. (Until build 22 the margins mirrored them, back to back.) Tiles:
+    against the sky BG1 map (28-31, 12-14); left half over another hill (2-3, 20-22); right half (28-29, 16-18).
+* The title's show (state `$AC` 1; code `$20:BB4D-C4FF`) (**V**):
+  * Players (0 Mario, 1 Luigi): X lo `$53,X` hi `$43,X`, X speed `$63,X` (1/16 px); kept to -64..319 (`$20:BBAC`).
+    Drawn by `$20:BE94` (12 sprites from `$0800 + $91,X`, X low bytes only; high bits in `$0A20 + sprite`), the
+    columns off the 4:3 screen left out by `$93,X` (`$20:C02A`).
+  * Objects 0-5 (star, mushroom, Goomba, leaf, Buzzy shell, green shell): state `$A6,X`, X lo `$55,X` hi `$45,X`,
+    timer `$0513,X`; loop `$20:C0E7`, drawing `$20:C418` (9-bit X), taken away outside X -48..271 by `$20:C3CE`.
+  * Green shell (object 5): 3 = kicked right, stops at X 258; 4 = held by Luigi; 5 = kicked again, past 256 it's put at
+    -16 and waits 48 frames (`$20:C303`); 6 = in from the left.
+  * In the wide view: `Smb3Engine::titleShow` (what's drawn only; positions and timing are the game's), and
+    `SmasGame::titleTile` for the hills, clouds and mountains in the margins, by the picture's own tiles.
 
 States used: `s_after_start` (title menu), `s_map_on11` (W1 map on 1-1), `s_11`/`s_11b` (1-1), `s_13`, `s_fly2` (1-1 cam ≈ `$402`), `s_vert` (7-1 pipe maze), `s_airship`, `s_toad`, `s_spade`, `s_castle`, `s_w8map`, `w8f`, `w5f`, `w7_1`, `s_pause`, `s_gameover` (all in `re_B/`).
 
@@ -424,6 +437,9 @@ spawns. The background is stale (nothing re-streams it), but collision and objec
 * NMI mode `$A0` (also 3-2 and the tanks): the NMI writes BG1HOFS from `$0210` for the next frame's top part;
   an IRQ at line 160 (`$20:F39E`) writes BG1HOFS again with the camera this frame's logic has just moved,
   and its own BG1VOFS (`$EF` in the fortress room), so the band below runs one frame ahead of the rest.
+* The mode comes from `$0427` (bit 7 set, index into `$21:CEC3`), started by level object `$D3` (row byte `$3x`/`$4x`: the World 1,
+  World 2 and a World 6 fortress's rooms; `$60`: 3-2), and the tanks. In the World 2 fortress's room `$0216` goes
+  `$CF`-`$EF` and back; the floor band stays, so its rows are in view whatever the camera says (`splitFloor_` in findWallsIn).
 * That door changes area without a dark frame (the level stays in a gameplay NMI mode): anything keyed on
   "the screen went dark" misses it; the camera jumps from about `$660` to 0 in one frame.
 
@@ -456,3 +472,114 @@ spawns. The background is stale (nothing re-streams it), but collision and objec
 * **Movement** (`$23:8E15`, data bank `$21`): the pad direction (`$21:8DB4`: R L D U) picks the cell next to Mario (`$21:8DFC` Y, `$21:8E04` X offsets) and a 9-tile walkable list (`$21:8DC4` across, `$21:8DD6` up and down; `$45`/`$46` are the plain paths). Mario then moves two cells. World 4 on lead through map pipes, which the lists don't show.
 * **Level select** (`$072B`): the menu cursor until Start, then the number of players. A level's return to the map copies each player's map position back from `$7E3975+` (`$20:817B`) that many times.
 
+
+## Boss Bass swallowing the player (3-4)
+
+* **Swallow** `$28:C6EA`: not with the star (`$0553`), dying (`$BF`) or `$0587`. `$1021,X` counts it on the fish, the
+  player's Y high byte `$55` = 8 (hidden, far below any level), `$0583` = 8, the fish's state `$0669,X` = 2.
+* While `$1021,X` is set `$28:C635` keeps `$0556` on: everything stopped, the timer too.
+* **Release** `$28:C71E`: the fish back down, `$0556` = `$0544` = 0 and screen Y `$82` = `$C4`, so the player's pit
+  test (`$23:C2D0`) starts the death. One slot for one player: in co-op the one swallowed is killed in his own next
+  turn instead (kBassSwallow, kPitView), the fish holding no one. Solo is untouched. (**V**: both, one, solo.)
+
+* Ending, the Princess's room ($20:C7BB loop, step $A3): the player's X $53/$43 set to -20 at $20:C81F, +1 a frame ($20:C863) till its low byte is $20; $93 = his columns off the 4:3 screen (not drawn); drawn by $20:BE8D. The light = the colour window, HDMA to $2126/$2128 (one beam per window). In the wide view: endWalk(), Ppu::wideWindowMode 2.
+
+## Enemies the wide view has early (src/game/earlyhold.h, 2026-12-28)
+
+Section 5's spawn columns with the wide range patched in find an enemy up to a margin's width sooner than the console's `(camera + $110) & ~15`. Till then it keeps to its start (`EarlyObj`, taken where `optNormal_` is set in `holdBefore`, turns between `$27:906A` and `$27:906D`): Goombas, Koopas, Buzzy Beetles, Spinies, Spikes, Dry Bones, Buster Beetles, Bob-ombs and the giant ones pace, Paratroopas and Paragoombas hop in place, the micro-Goombas' Paragoomba stays put. In auto-scroll levels the hold that was there (`held_`) lets an enemy go; a walker with no speed yet is then held here to its time. An enemy gets its speed in its first turn, not as it is set up.
+
+## Cheep-Cheeps appearing in the wide view (2026-12-28)
+
+* A level object that finds the five slots full is tried again while the spawn column stands on it: on the console just past the
+  screen's edge ((camera + $110) & ~15), in the wide view well inside it. 6-6's green Cheep-Cheep (`$77`) above the last pipe
+  appeared out of nothing (video; the same in every build since October), also 3-9's, and 2-4's at 21:9. It now starts beyond the
+  view's edge (`swimIn`), if its own water tile goes on that far at its height or up to two blocks above or below (they turn
+  round at walls); otherwise it waits (`mayCome`). It still counts as at its own place for the slots (not `optional_`), else
+  the next object due took its slot two frames later.
+* Level modes `$0566` (`$B4`-`$BB` minus `$B3`), dispatched at `$29:9E7F` (table `$29:9E88`): 1 `$9FD1` leaping Cheep-Cheeps
+  (`$76`, 4-3 and a hand trap's), 2 `$A02A` swimming ones (`$77`, 7-4's water: every 170 frames at camera + 0 or + $FF,
+  `$21:C6C1`), 3 `$9E9A` Lakitu leaving (4-5), 4 `$A084` (`$9F`), 5 `$9F24` clouds (`$49`, the coin ship), 6 `$9EA5` wooden platforms (`$36`),
+  7 `$9F7E` the treasure chest, 8 `$9E9F` off. Mode 2's come from the wide view's edges (`cheepEvent`, `$29:A058`).
+* Tests: forcing a second room with `$0414` leaves the page index `$1B00` empty, so no enemy ever loads there (5-3, 6-5, 6-6,
+  6-9, 7-4, 7-5 and 7-7 in the older sweeps). Rebuild it from the list (first entry per page): `K:/smas_qa/fish28/rooms.py`.
+
+## Crowded rooms: whose slot it is (2026-12-28)
+
+* 5-3's second room has 26 level objects for five slots, so the console itself never shows some of them: an object whose column
+  is checked with all five slots taken is lost until the scroll brings the column by again. The wide view tried such an object
+  again until it was well inside the 4:3 screen, so it came after all, took the next one's slot, and so on down the room (the
+  shoe Goombas `$2B` never came, others came one place on).
+* `dueColumn` now follows the console: at an object's own 4:3 column (`(camera + $110) & ~15`, or `(camera - $20) & ~15` going
+  left, `$25`) it counts the slots the console has in use (`used43`: not the ones only the wide view has, nor those that have
+  been past the console's delete range, `lost43_`, dead ones falling too). With one free the object is owed (`kOwed` in
+  `Retry::tries`) and
+  comes as soon as there is room; with none it is lost, but stays listed, and gets its chance when the column comes by again.
+* An object spawned into a slot freed the same frame was not held to its time (`prevState_` was the old object's): cleared at
+  `kSpawned`. The shoe Goomba is held as a hopper (`kHop`): held on foot it set off mid-hop.
+* An object just missed still comes late if it takes nobody's place: the slots the console has in use, those owed and the objects
+  of the next `$140` px (`ahead43`) leave one over. 3-7's Paratroopa (index 18) is the case: a Spike (`$29`, its turns go by its
+  slot number) keeps the slot here that it has left on the console. A plain 32 px of grace brought it back too, but cost 5-3 its
+  shoe Goombas; a look-ahead of `$80` let one extra into 5-3.
+* World 4's big blocks work through object `$47`, which takes a slot all level, its place X 0, Y 0. Never tested for the
+  delete range (`$27:9BEE`), it stays; the wide view took it for one left behind and freed its slot when all five were taken
+  (4-4, 4-5, a hand trap): big `?` blocks then did nothing when hit. An object never tested is now never evicted
+  (`deleteRange_` < 0 in `past43`, `evictUnseen`). Test: `K:/smas_qa/fish28/block.py`.
+* Tests: `K:/smas_qa/fish28`: meas.py (second rooms against 4:3), who.py (who is missing or extra), back.py (back a little and
+  on again), shoe.py.
+
+## Auto-scroll and platforms in step (2026-12-28)
+
+* The platforms that swing (`$27`, `$37` across, `$28`, `$38` up and down; `$28:B92A`, `$28:B968`) run a cycle from the frame they
+  spawn: speed +-1/16 px a frame every other frame (`$0565` even), at +-1 px a frame turned (`$68`), then a rest of 65 frames
+  (`$4D` 0) or 35 (`$4D` 1) in `$0518`; tables `$21:BCBC`. The wide view spawns each sooner, so 5-9's were up to 95 px from where
+  the console has them, and out of step with one another (user's tester: "platforms get desync").
+* Auto-scroll: till the console spawns it, a platform is where its cycle had to be for it to pass its start on that frame
+  (`kSwing`, `leadIn`, `keepSwing`, `swingAt`), so it moves and is in step from the first frame it is seen. One that comes late
+  joins where its cycle is by then (`since43_`, `late_`). Normal scrolling (1-6, 6-3, 6-4; also the track platform `$3C`): held
+  at the start till the console's column gets there (`EarlyObj::kind`, kPark), since nobody knows when that is.
+* A platform missing on auto-scroll leaves no way on: it is owed further into the picture than an enemy (`vital` in `dueColumn`).
+* `evictHidden` / `evictOptional` spared anything within 48 px of the player across, at any height: a platform the screen had left
+  behind kept its slot while he stood at the wide view's left edge, and 5-9's index 13 never came. Now beside him and near his
+  height (`standsBy`).
+* Fire Chomp (`$58`) and Rocky Wrench (`$AD`, under the deck): held at the start with their timers (`$4D`, `$68`, `$0518`, `$1021`,
+  `$0691`, `$1FD2`: `EarlyObj::kMore`).
+* The red Paratroopa that flies up and down (`$6F`, `$22:C2E1`: faster by 1/16 px every fourth frame, to 1 px, then 48 frames of
+  that) has a cycle of its own, on auto-scroll kept the same way (`flies`, `Swing::fly`; 3-6, 1-4).
+* Most enemies turn to the player once, as they start up (`$27:A837`). On auto-scroll he can't be past the 4:3 screen's edge on
+  the console; in the wide view's right margin he had those coming in turn round and go off with the screen. 5-6's Parabeetles,
+  the only way across, were gone that way, all of them at 21:9. They see him at that edge (`seenX_`, `holdBefore`).
+* Cannons (list ids `$BC`-`$D0`, type = id - `$BB` in `$1A15,x`, X `$1A35`/`$1A2D`, list index `$1A3D`, put in slot 0 at `$29:9DC7`)
+  fire 96 frames after they're spawned (`$06E3`), then every 135 (types 7-14) or 192 (type 3): spawned sooner for the wide view,
+  every shot of every ship and tank was off the 4:3 beat (first ship: 0 of 35 the same). The first is timed to it
+  (`cannonBeat`; those of the first screens a few frames later, once the scroll picks up: `cannonBeats`, `beatOwed_`). The turning
+  one (type 4): every 61 frames (`$1A57`), its direction (`$06DB`) set back by the shots the margin adds. Not Bullet Bills' (1, 2:
+  they load by chance). Still skipped now and then: a shot with all six cannonball slots in use (the wide view has more in the air).
+* Two objects of one column (the Air Force's cannons) threw each other out by turns (`evictHidden` took one waiting ahead for one
+  left behind) till the second had no tries left. World 3's and 5's fortresses had objects blinking at 21:9 for the same reason.
+* The two tails (`$06B4`, `$0771,x`) of `$4F`, `$58`, `$59`, `$61`, `$6A` are handed back by the game's own deletion (`$27:9C33`);
+  taking one of these out of its slot has to do it too (`freeTail`). It didn't: at 21:9 5-9's second Fire Chomp never came.
+* During 5-9's camera jump (`$05FE`) what only the wide view has goes, as before: index 13 is away for three frames at the right edge.
+* Save states: a block of its own (`kSwingMark`) after `kLost43Mark`'s; older states load, their platforms go on as they are.
+* Tests: `K:/smas_qa/fish28/s59p.py TOOL w5_10 2700 X` (the player held X px into the 4:3 picture, every object against 4:3),
+  s59.py (the same, player at the left edge or running), flick.py (objects blinking), fr.py (slots frame by frame);
+  `pinall.py TOOL 40,120,R 46,71,112 ROOM..` (auto-scroll levels, the player at the same spot in both; R: at the view's right edge);
+  `K:/smas_qa/beh/plat.py TAG` (platforms and Chomps of all levels with them, after og.py under a tag of its own), regr.py,
+  extra.py, blink.py (whole game: worse, extra or missing, blinking), `K:/smas_qa/fish28/shots.py TOOLS WIDTHS ROOMS..` (cannon shots), qa4.py (what is out of step on auto-scroll), tails.py.
+* Still different, on purpose or by nature: what homes in on the player goes where he is; one he stands beside (80 px) sets off
+  at once; 7-4's Big Berthas and Bloopers swim from where the wide view has them; discs, Podoboos and plants on normal scrolling
+  have their own time, which on the console depends on the player's pace too.
+
+## Co-op playtest fixes (2026-12-29; src/game/smb3coop.cpp)
+
+* Time behind the scenery (`$0588`, set by ducking 5 s on a white block; `$0587` really behind): was one for both brothers and counted down in both turns, so 4 seconds instead of 8. Neither got to the end of 1-3 behind it, nor to the whistle, and one dropping behind took the other along. Each has his own now, with the change of suit's puff `$0555`, a kick's pose `$0557`, a turn's with something held `$0558` and `$1CF5`. Found by setting every byte and counting how fast it runs out alone and in co-op (K:/smas_qa/play29/tick.py).
+* Co-op save states: the list of a brother's own variables is version 4 (kVarCountV4); older states load, the new five at 0.
+* The goal's walk off (`$0559`, speed at `$20:E916`): counted in the game's player's turn only. The brother behind runs to catch up (kGoalPace), and the count of the points, which stops everything, waits for him to be off the view, 4 seconds at most.
+* A pipe's cover (OAM entries 0-7, tile `$1FE`, placed by `$0052`/`$0053`): put there by each brother's drawing; the one with no pipe moved it away and both showed in front of the pipe. The pipe taker's place stays.
+* The camera between the two moves half the way each frame: it used to go 1, 3, 1, 3 px with one brother held at the view's edge.
+
+### Time up in the other brother's turn (2026-12-29)
+
+- `$23:C2F7-C30F` (the player's update): clock `$05EE-$05F0` = 0 and `$05F3` & `$7F` = 0 -> `$BF` = 3. A room without a clock is
+  safe only because its object sets `$05F3` (Toad's, `$28:C0EB`), after the players' first turn. The game's player skips the
+  test in his first turn; the co-op brother's turn follows at once and he "timed out" (1-3's whistle house, both behind the
+  scenery: a life lost; build 26 too). `kTimeUp`: skipped in the other's turn (a real time up is decided in the first's).
