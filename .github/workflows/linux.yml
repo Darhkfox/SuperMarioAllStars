@@ -77,8 +77,11 @@ jobs:
           export HOME=$PWD/home APPIMAGE_EXTRACT_AND_RUN=1 SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1
           unset XDG_DATA_HOME
           rc=0
-          xvfb-run -a -s "-screen 0 1280x800x24" timeout 90 \
-            ./SuperMarioAllStars-Linux-x86_64.AppImage --shot "$PWD/shots/launcher-linux.png" 6 || rc=$?
+          # (twice: the first start's notice, then the launcher itself)
+          for n in first launcher; do
+            xvfb-run -a -s "-screen 0 1280x800x24" timeout 90 \
+              ./SuperMarioAllStars-Linux-x86_64.AppImage --shot "$PWD/shots/$n-linux.png" 6 || rc=$?
+          done
           cp home/.local/share/SuperMarioAllStars/smas_port.log shots/smas_port-linux.log && cat shots/smas_port-linux.log
           test $rc = 0 && test -s shots/launcher-linux.png
 

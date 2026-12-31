@@ -374,7 +374,7 @@ void App::run() {
   float intervals[48] = {};
   int nIntervals = 0;
   Uint64 statsAt = last;
-  int swapSet = -1;  // (the swap interval set: follows cfg.vsync)
+  int swapSet = -1, swapGot = 0;  // (the swap interval set: follows cfg.vsync; and what the driver made of it)
   while (running) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
@@ -446,13 +446,16 @@ void App::run() {
       int di = SDL_GetWindowDisplayIndex(window);
       if (SDL_GetCurrentDisplayMode(di < 0 ? 0 : di, &m) == 0 && m.refresh_rate > 0) hz = m.refresh_rate;
     }
-    // (also after the GL context is made again, which sets it to 1)
-    if (swapSet != (cfg.vsync ? 1 : 0) || SDL_GL_GetSwapInterval() != swapSet) {
+    // (also after the GL context is made again, which sets it to 1. A driver
+    // that won't wait for the display (its own setting, software drawing)
+    // isn't asked again every pass: the clock times the frames then.)
+    if (swapSet != (cfg.vsync ? 1 : 0) || SDL_GL_GetSwapInterval() != swapGot) {
       swapSet = cfg.vsync ? 1 : 0;
       SDL_GL_SetSwapInterval(swapSet);
-      logf("vsync %s", swapSet ? "on" : "off");
+      swapGot = SDL_GL_GetSwapInterval();
+      logf("vsync %s%s", swapSet ? "on" : "off", swapSet && !swapGot ? ", but the driver doesn't wait: timed by the clock" : "");
     }
-    if (!cfg.vsync) {
+    if (!cfg.vsync || !swapGot) {
       // VSync off: the game's 60.1 frames a second by the clock, the pass
       // sleeping till the next is due (the display shows what it gets).
       if (pacing.mode != kPaceTimer) {

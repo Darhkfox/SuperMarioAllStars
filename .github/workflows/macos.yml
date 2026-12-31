@@ -76,11 +76,14 @@ jobs:
           mkdir -p shots t
           ditto -x -k SuperMarioAllStars-macOS.zip t
           export SDL_AUDIODRIVER=dummy
-          "t/Super Mario All-Stars.app/Contents/MacOS/SuperMarioAllStars" --shot "$PWD/shots/launcher-mac.png" 6 &
-          pid=$!
-          for i in $(seq 90); do kill -0 $pid 2>/dev/null || break; sleep 1; done
           rc=0
-          if kill -0 $pid 2>/dev/null; then echo "::error::still running after 90 s"; kill -9 $pid; rc=1; else wait $pid || rc=$?; fi
+          # (twice: the first start's notice, then the launcher itself)
+          for n in first launcher; do
+            "t/Super Mario All-Stars.app/Contents/MacOS/SuperMarioAllStars" --shot "$PWD/shots/$n-mac.png" 6 &
+            pid=$!
+            for i in $(seq 60); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+            if kill -0 $pid 2>/dev/null; then echo "::error::still running after 60 s"; kill -9 $pid; rc=1; else wait $pid || rc=$?; fi
+          done
           cp "$HOME/Library/Application Support/SuperMarioAllStars/smas_port.log" shots/smas_port-mac.log && cat shots/smas_port-mac.log
           test $rc = 0 && test -s shots/launcher-mac.png
 

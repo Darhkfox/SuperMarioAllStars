@@ -721,6 +721,36 @@ bool GlesCanvas::buildFont(Font& f, float px, bool bold, bool title) {
   meta[1] = (int)std::ceil(face->size->metrics.height / 64.0);
   for (size_t i = 0; i < cps.size(); i++) {
     int* m = &meta[2 + i * 5];
+    if ((cps[i] == 0x24B6 || cps[i] == 0x24B7) && FT_Get_Char_Index(face, cps[i]) == 0) {
+      // The A and B buttons (DejaVu has no circled letters): the letter, small, in a ring drawn here.
+      const int d = std::max(9, (int)std::lround(px * 0.98f)), w = d + 2;
+      const float c = w * 0.5f, r1 = d * 0.5f, r0 = r1 - std::max(1.0f, px * (bold ? 0.10f : 0.07f));
+      m[0] = (int)std::lround((d + px * 0.1f) * 64);
+      m[1] = -1 + (int)std::lround(px * 0.05f);
+      m[2] = -(int)std::lround(px * 0.365f + w * 0.5f);  // (centred on a capital's middle)
+      m[3] = m[4] = w;
+      const size_t at = bits.size();
+      bits.resize(at + (size_t)w * w, 0);
+      for (int y = 0; y < w; y++)
+        for (int x = 0; x < w; x++) {
+          const float q = std::hypot(x + 0.5f - c, y + 0.5f - c);
+          const float a = std::clamp(r1 - q + 0.5f, 0.0f, 1.0f) * std::clamp(q - r0 + 0.5f, 0.0f, 1.0f);
+          bits[at + (size_t)y * w + x] = (uint8_t)std::lround(a * 255);
+        }
+      FT_Set_Pixel_Sizes(face, 0, (FT_UInt)std::max(1L, std::lround(px * 0.64f)));
+      if (FT_Load_Char(face, cps[i] == 0x24B6 ? 'A' : 'B', FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT) == 0) {
+        const FT_Bitmap& b = face->glyph->bitmap;
+        const int bw = (int)b.width, bh = (int)b.rows, ox = (w - bw) / 2, oy = (w - bh) / 2;
+        for (int y = 0; y < bh; y++)
+          for (int x = 0; x < bw; x++) {
+            if (x + ox < 0 || y + oy < 0 || x + ox >= w || y + oy >= w) continue;
+            uint8_t& o = bits[at + (size_t)(y + oy) * w + x + ox];
+            o = std::max(o, (uint8_t)b.buffer[y * b.pitch + x]);
+          }
+      }
+      FT_Set_Pixel_Sizes(face, 0, (FT_UInt)std::max(1L, std::lround(px)));
+      continue;
+    }
     if (cps[i] != ' ' && FT_Get_Char_Index(face, cps[i]) == 0) {
       m[0] = -1;
       continue;
