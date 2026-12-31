@@ -1,9 +1,10 @@
 # Super Mario All-Stars — PC Port
 
-A native Windows and Android version of *Super Mario All-Stars* (SNES) with a launcher, true widescreen,
-re-anchored HUDs, display options, cheats, level select, achievements, a sound test and a music
-player. **It contains no game data: it runs from your own ROM**
-(`Super Mario All-Stars (USA).sfc`, CRC32 `925637C7`); no game starts without it.
+A native Windows, Linux (Steam Deck), macOS and Android version of *Super Mario All-Stars* (SNES), and of
+*Super Mario World*, with a launcher, true widescreen, two-player co-op, re-anchored HUDs, display options,
+cheats, level select, achievements, a sound test and a music player. **It contains no game data: it runs
+from your own ROMs** (`Super Mario All-Stars (USA).sfc`, CRC32 `925637C7`, and for Super Mario World
+`Super Mario World (USA).sfc`, CRC32 `B19ED489`); no game starts without them.
 
 ## Building
 Requirements: Windows 10/11, Visual Studio 2022 (C++ workload) and CMake 3.20+.
