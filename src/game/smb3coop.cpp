@@ -1535,7 +1535,7 @@ void Smb3Engine::coopOam(Ppu& ppu) {
   if (coop_ && king && p2Valid_ && !p2Wait_ && p2_.size() == (size_t)kVarCount) {
     uint8_t* w = snes_.wram;
     int t = 127;
-    for (int k = 0; k < kOamCount; k++) {
+    for (int k = 0; k < kOamCount && usedCount_ < (int)sizeof used_; k++) {  // (the box's copy may have one)
       const int s = kOamFirst + k;
       const uint8_t* e = &w[0x0800 + 4 * s];
       if (e[1] >= 0xf0) continue;

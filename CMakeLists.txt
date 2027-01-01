@@ -13,8 +13,19 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
   add_compile_options(/W3 /O2 /Oi /GL /fp:fast /MP /utf-8 /wd4244 /wd4267 /wd4305 /wd4800 /wd4146)
   add_link_options(/LTCG)
+  # Hardening: Control Flow Guard, and the processor's shadow stack (CET)
+  add_compile_options(/guard:cf)
+  add_link_options(/guard:cf /CETCOMPAT)
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+# Linux: position independent code, so the program loads at a random address
+# (before the targets, so every one gets it).
+if(UNIX AND NOT APPLE AND NOT ANDROID)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  include(CheckPIESupported)
+  check_pie_supported()
 endif()
 
 set(CORE_SOURCES
@@ -42,6 +53,19 @@ set(CORE_SOURCES
 
 add_library(smascore STATIC ${CORE_SOURCES})
 target_include_directories(smascore PUBLIC src)
+
+# Linux and macOS hardening: stack protector, checked libc calls (not in Debug:
+# they need optimising; Apple's headers only have them for C), and on Linux
+# read-only relocations and no executable stack. PUBLIC: the programs that link
+# smascore get them too, SDL built from source doesn't.
+if(UNIX AND NOT ANDROID)
+  target_compile_options(smascore PUBLIC -fstack-protector-strong
+    $<$<NOT:$<CONFIG:Debug>>:-U_FORTIFY_SOURCE>
+    $<$<NOT:$<CONFIG:Debug>>:-D_FORTIFY_SOURCE=2>)
+  if(NOT APPLE)
+    target_link_options(smascore PUBLIC -Wl,-z,relro,-z,now -Wl,-z,noexecstack)
+  endif()
+endif()
 
 if(WIN32)
 add_executable(smastool tools/smastool.cpp)

@@ -792,7 +792,8 @@ bool MetalCanvas::buildFont(Font& f, float px, bool bold, bool title) {
     const int* k = &meta[2 + i * 5];
     if (k[0] < 0) continue;
     Glyph g = {k[0] / 64.0f, k[1], k[2], k[3], k[4], 0, 0, 0, 0};
-    if (g.w > 0 && off + (size_t)g.w * g.h <= bits.size()) {
+    // (off never passes bits' end: the rest of it is what's left)
+    if (g.w > 0 && g.h > 0 && g.w <= 4095 && g.h <= 4095 && (size_t)g.w * g.h <= bits.size() - off) {
       list.push_back({cps[i], g, off});
       off += (size_t)g.w * g.h;
     } else {
@@ -821,7 +822,7 @@ bool MetalCanvas::buildFont(Font& f, float px, bool bold, bool title) {
   std::vector<uint8_t> atlas((size_t)aw * ah, 0);
   for (size_t i = 0; i < list.size(); i++) {
     Glyph g = list[i].g;
-    if (g.w > 0 && at[i].second + g.h <= ah) {
+    if (g.w > 0 && at[i].first + g.w <= aw && at[i].second + g.h <= ah) {
       for (int r = 0; r < g.h; r++)
         std::memcpy(&atlas[(size_t)(at[i].second + r) * aw + at[i].first], &bits[list[i].off + (size_t)r * g.w],
                     (size_t)g.w);
@@ -829,6 +830,8 @@ bool MetalCanvas::buildFont(Font& f, float px, bool bold, bool title) {
       g.v0 = (float)at[i].second / ah;
       g.u1 = (float)(at[i].first + g.w) / aw;
       g.v1 = (float)(at[i].second + g.h) / ah;
+    } else {
+      g.w = g.h = 0;  // (no room for it: not drawn)
     }
     f.glyphs[list[i].cp] = g;
   }

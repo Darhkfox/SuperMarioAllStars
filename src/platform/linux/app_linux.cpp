@@ -118,9 +118,14 @@ void openUrl(const char* url) { SDL_OpenURL(url); }
 
 bool httpGet(const char* url, std::string& out) {
   out.clear();
+  // (the URL goes into a shell command: https, and nothing the shell would read)
+  const std::string u = url ? url : "";
+  if (u.compare(0, 8, "https://") != 0 ||
+      u.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:/._?&=%~+-") != std::string::npos)
+    return false;
   // (the AppImage's own libraries kept out of the system curl's way)
   const std::string cmd = std::string("env -u LD_LIBRARY_PATH curl -fsSL --max-time 10 ") +
-                          "-H 'Accept: application/vnd.github+json' -A SuperMarioAllStars-port '" + url +
+                          "-H 'Accept: application/vnd.github+json' -A SuperMarioAllStars-port '" + u +
                           "' 2>/dev/null";
   FILE* p = popen(cmd.c_str(), "r");
   if (!p) return false;

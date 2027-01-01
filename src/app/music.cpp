@@ -417,6 +417,7 @@ void MusicPlayer::setMsu(const std::wstring& base, const std::string& name, floa
 }
 
 void MusicPlayer::playId(int bank, uint8_t id, int trackIndex) {
+  if (bank < 0 || bank >= kBankCount) return;  // (a recording script's can be anything)
   // (Super Mario World's driver: started anew for each song - the one before
   // stopped with it, a pack's song with none under it)
   const bool smw = bank >= kBankSmwLevel;
@@ -476,6 +477,9 @@ void MusicPlayer::playSfx(int port, uint8_t value) {
 }
 
 bool MusicPlayer::testRender(int bank, uint8_t id, double seconds, int* peak, double* rms) {
+  *peak = 0;
+  *rms = 0;
+  if (bank < 0 || bank >= kBankCount) return false;
   Audio* saved = audio_;
   audio_ = nullptr;
   playId(bank, id, -1);
@@ -502,6 +506,7 @@ bool MusicPlayer::testRender(int bank, uint8_t id, double seconds, int* peak, do
 // QA: a song that plays once, run until the driver says it's over (its echo
 // of the song's number back to 0), without the audio device.
 double MusicPlayer::testEnd(int bank, uint8_t id, double maxSeconds) {
+  if (bank < 0 || bank >= kBankCount) return -1;
   Audio* saved = audio_;
   audio_ = nullptr;
   const bool pack = usePack_;

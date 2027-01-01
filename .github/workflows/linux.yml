@@ -14,13 +14,13 @@ on:
         default: false
 
 permissions:
-  contents: write  # (the beta pre-release, when asked for)
+  contents: read  # (only the beta job below may write)
 
 jobs:
   appimage:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Packages
         run: |
@@ -34,6 +34,7 @@ jobs:
       - name: SDL2 2.32.10
         run: |
           curl -fsSL -o sdl.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
+          echo "5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165  sdl.tar.gz" | sha256sum -c -
           tar xf sdl.tar.gz
           cmake -S SDL2-2.32.10 -B sdlbuild -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/sdl2 \
             -DSDL_STATIC=OFF -DSDL_TEST=OFF
@@ -54,7 +55,8 @@ jobs:
           cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf AppDir/usr/bin/
           cp /usr/share/doc/fonts-dejavu-core/copyright AppDir/usr/bin/DejaVu-LICENSE.txt
           cp release/README.txt AppDir/usr/bin/
-          curl -fsSL -o linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fsSL -o linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+          echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  linuxdeploy" | sha256sum -c -
           chmod +x linuxdeploy
           export APPIMAGE_EXTRACT_AND_RUN=1 LD_LIBRARY_PATH=/opt/sdl2/lib OUTPUT=SuperMarioAllStars-Linux-x86_64.AppImage
           ./linuxdeploy --appdir AppDir --executable build/SuperMarioAllStars \
@@ -62,7 +64,7 @@ jobs:
             --icon-file packaging/linux/supermarioallstars.png --exclude-library "libGLESv2*" --output appimage
           ls -la *.AppImage
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: SuperMarioAllStars-Linux-x86_64
           path: SuperMarioAllStars-Linux-x86_64.AppImage
@@ -85,17 +87,31 @@ jobs:
           cp home/.local/share/SuperMarioAllStars/smas_port.log shots/smas_port-linux.log && cat shots/smas_port-linux.log
           test $rc = 0 && test -s shots/launcher-linux.png
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()
         with:
           name: startup-test-linux
           path: shots
           if-no-files-found: ignore
 
-      # The beta pre-release (tag linux-beta), only when a run started by hand
-      # asks for it: a plain download link for testers. Not marked Latest.
+  # The beta pre-release (tag linux-beta), only when a run started by hand
+  # asks for it: a plain download link for testers. Not marked Latest.
+  # A job of its own, so that nothing the build runs has the token that may
+  # write to the repository.
+  beta:
+    needs: appimage
+    if: github.event_name == 'workflow_dispatch' && inputs.beta
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0  (the notes)
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: SuperMarioAllStars-Linux-x86_64
+
       - name: Beta pre-release
-        if: github.event_name == 'workflow_dispatch' && inputs.beta
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
