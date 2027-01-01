@@ -99,6 +99,12 @@ void App::atSet(const std::string& kv) {
 
 void App::atStartRec(const std::string& name) {
   atStopRec();
+  // (the name goes into a command line cmd.exe reads: nothing in it that means something there)
+  for (unsigned char c : name)
+    if (c < 0x20 || c == 0x7f || std::strchr("\"&|<>^%", c)) {
+      logf("autotest: record: a character that can't be in a name, not recorded");
+      return;
+    }
   const int w = video.width(), h = video.height();
   const std::wstring base = pathJoin(at.dir, widenUtf8(name));
   const int fps = 60 * std::max(1, at.subs);

@@ -26,9 +26,9 @@ bool App::findRom(std::wstring* out, RomCheck accept) {
     d = dirOf(d);
     dirs.push_back(d);
   }
-  wchar_t cwd[MAX_PATH];
-  GetCurrentDirectoryW(MAX_PATH, cwd);
-  dirs.push_back(cwd);
+  wchar_t cwd[MAX_PATH] = {};
+  const DWORD n = GetCurrentDirectoryW(MAX_PATH, cwd);
+  if (n > 0 && n < MAX_PATH) dirs.push_back(cwd);  // (a longer one isn't written)
   for (auto& dir : dirs) {
     for (const wchar_t* pat : {L"\\*.sfc", L"\\*.smc", L"\\*.swc", L"\\*.fig"}) {
       WIN32_FIND_DATAW fd;

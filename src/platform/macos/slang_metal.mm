@@ -27,9 +27,11 @@ bool SlangChain::available() {
     tried_ = true;
     // (loaded from the app's Frameworks first: its install name is
     // @rpath/librashader.dylib, so the loader's dlopen("librashader.dylib")
-    // then finds it)
+    // then finds it. Not there: not loaded at all, as that looks in the
+    // working directory too)
     NSString* fw = [[NSBundle mainBundle] privateFrameworksPath];
-    if (fw) dlopen([fw stringByAppendingPathComponent:@"librashader.dylib"].fileSystemRepresentation, RTLD_NOW);
+    if (!fw || !dlopen([fw stringByAppendingPathComponent:@"librashader.dylib"].fileSystemRepresentation, RTLD_NOW))
+      return ok_;
     g_libra = librashader_load_instance();
     ok_ = g_libra.instance_loaded && g_libra.preset_create && g_libra.mtl_filter_chain_create &&
           g_libra.mtl_filter_chain_frame && g_libra.mtl_filter_chain_free;

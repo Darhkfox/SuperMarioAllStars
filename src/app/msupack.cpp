@@ -324,10 +324,12 @@ bool overlayRomPatch(const std::vector<uint8_t>& plain, const std::vector<uint8_
       const bool jump = patched[i] == 0x22 || patched[i] == 0x5c, data = (patched[i] & 0x0f) == 0x0f;
       if (!jump && !data) continue;
       bool own = i >= plain.size();
-      for (size_t k = 0; k < 4 && !own; k++) own = patched[i + k] != plain[i + k];
+      for (size_t k = 0; k < 4 && !own; k++) own = i + k >= plain.size() || patched[i + k] != plain[i + k];
       if (!own) continue;
       if (i >= plain.size() && empty(patched, i / kBank)) continue;
-      if (data) return fail("the music pack's patch can't be moved out of the other's way");
+      // (nor is a jump across two banks: not code, and its halves may part)
+      if (data || i / kBank != (i + 3) / kBank || place(i) + 3 >= out.size())
+        return fail("the music pack's patch can't be moved out of the other's way");
       out[place(i) + 3] = (uint8_t)(m.second | (patched[i + 3] & 0x80));
       jumps++;
     }
