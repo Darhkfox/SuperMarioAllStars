@@ -18,6 +18,7 @@ public:
   explicit Smb3Engine(Snes& snes);
   bool dimWrap_ = true;  // dim margins the player can't get to (option; see beginLine)
 
+  void setEnemyWait(bool on) { early_.allow(on); }  // (see earlyhold.h)
   void frameStart(int want, bool active, bool hudAnchor);
   void markExec();              // install the exec hooks (level-load object sweep)
   bool onExec(uint32_t pc);     // exec hook dispatcher

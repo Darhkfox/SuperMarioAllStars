@@ -10,7 +10,9 @@ import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.provider.OpenableColumns;
+import android.view.InputDevice;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -42,6 +44,14 @@ public class SmasActivity extends SDLActivity {
     @Override
     protected String[] getLibraries() {
         return new String[] { "SDL2", "main" };
+    }
+
+    // Sticks, D-pads and touches as they come: Android otherwise holds them back to the next refresh.
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        if (Build.VERSION.SDK_INT >= 30 && mSurface != null)
+            mSurface.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_JOYSTICK | InputDevice.SOURCE_CLASS_POINTER);
     }
 
     // ---- ROM picker (called from native code, app_android.cpp) ----------------------------------------
@@ -143,6 +153,22 @@ public class SmasActivity extends SDLActivity {
         return r;
     }
 
+    // ---- MSU-1 music packs (MsuImport; called from native code, app_android.cpp) ---------------------
+    // kind: "files" or "folder"; pack: the pack a patch is picked for (empty: a new pack).
+    public static void pickMsu(String dir, String kind, String pack) { MsuImport.pick(mSingleton, dir, kind, pack); }
+    public static String pollMsu() { return MsuImport.poll(); }
+    public static void stopMsu() { MsuImport.stop(); }
+    public static void tidyMsu() { MsuImport.tidy(new File(mSingleton.getExternalFilesDir(null), "msu")); }
+
+    // The display's refresh rate now, in thousandths of a Hz (native code's timing, app_android.cpp).
+    public static int displayRate() {
+        try {
+            return Math.round(mSingleton.getWindowManager().getDefaultDisplay().getRefreshRate() * 1000f);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
     private String displayName(Uri uri) {
         String name = null;
         try (Cursor c = getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
@@ -186,6 +212,10 @@ public class SmasActivity extends SDLActivity {
                 if (copyImage(data.getData(), new File(dir, name + ".png"))) ok = 1;
             }
             imageResult = ok;
+            return;
+        }
+        if (requestCode == MsuImport.PICK_FILES || requestCode == MsuImport.PICK_FOLDER) {
+            MsuImport.picked(this, requestCode, resultCode, data);
             return;
         }
         if (requestCode != PICK_ROMS) {

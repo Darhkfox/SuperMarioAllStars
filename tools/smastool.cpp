@@ -84,6 +84,17 @@ static void covFn(void*, uint32_t adr, uint8_t, uint32_t pc) {
   if (g_covAdr.count(adr)) g_cov[{pc, adr}]++;
 }
 
+// wset: the code writing work RAM, each (pc, address) noted at least once, kept across commands
+static std::map<std::pair<uint32_t, uint32_t>, uint32_t> g_wset;
+static void wsetFn(void*, uint32_t adr, uint8_t, uint32_t pc) {
+  static std::vector<uint64_t> seen(1 << 18);  // (the last one in each place: most writes repeat)
+  const uint64_t key = (uint64_t)pc << 32 | adr;
+  uint64_t& e = seen[((pc * 31 + adr * 2654435761u) >> 7) & 0x3ffff];
+  if (e == key) return;
+  e = key;
+  g_wset[{pc, adr}]++;
+}
+
 static void portFn(void*, int port, uint8_t v) {
   if (g_portOut)
     fprintf(g_portOut, "f%u pc=%06X port%d=%02X\n", g_snes->frameCount(), g_snes->cpu.lastPc, port, v);
@@ -532,6 +543,17 @@ static void execLine(const std::string& line) {
     s.setWriteWatch(1, 0, nullptr, nullptr);
     fclose(g_watchOut);
     g_watchOut = nullptr;
+  } else if (cmd == "wset") {
+    // wset LO HI: from now on note who writes LO-HI; wset out PATH: the list so far
+    std::string a, b;
+    ss >> a >> b;
+    if (a == "out") {
+      FILE* f = fopen(b.c_str(), "w");
+      for (auto& e : g_wset) fprintf(f, "%06X %04X %u\n", e.first.first, e.first.second & 0xffff, e.second);
+      fclose(f);
+    } else {
+      s.setWriteWatch(strtoul(a.c_str(), 0, 16), strtoul(b.c_str(), 0, 16), wsetFn, nullptr);
+    }
   } else if (cmd == "ports") {
     std::string p;
     int n = 1;
@@ -785,8 +807,9 @@ static void execLine(const std::string& line) {
   } else if (cmd == "enemies") {
     int e = 1;
     ss >> e;
-    g_game->enemyRange = e != 0;  // 0 = original timing, 1 = active in full view, 2 = but not in SMB1 / LL castles
+    g_game->enemyRange = e != 0;  // 0 = original timing, 1 = active in full view, 2 = but not in SMB1 / LL castles, 3 = no waiting
     g_game->castleTiming = e == 2;
+    g_game->enemyWait = e != 3;
   } else if (cmd == "camaddr") {
     std::string hi, lo;
     ss >> hi >> lo;

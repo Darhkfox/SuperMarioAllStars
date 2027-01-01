@@ -27,6 +27,9 @@ bool findMsuPack(const std::wstring& msuDir, const std::wstring& name, MsuPack& 
 // it can't be told. A BPS patch says its ROM's size; otherwise by the pack's
 // names (smw, sma), then by how far an IPS patch reaches.
 int msuPackGame(const std::wstring& msuDir, const std::wstring& name);
+// ... by its patch alone, and by its tracks' names alone (sma_msu1-1.pcm, smw_msu1-1.pcm).
+int msuPatchGame(const std::vector<uint8_t>& patch);
+int msuTracksGame(const MsuPack& pk);
 
 // An MSU-1 patch laid over a ROM another patch has changed too. `plain`: the
 // ROM both were made for; `patched`: it with the MSU-1 patch; `rom`: it with

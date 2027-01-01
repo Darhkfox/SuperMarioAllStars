@@ -53,6 +53,7 @@ public:
   }
   long lastError() const { return lastError_; }
   const std::string& diag() const { return diag_; }
+  const std::string& gpuName() const { return gpuName_; }  // the graphics chip in use
   int width() const { return width_; }
   int height() const { return height_; }
 
@@ -88,7 +89,13 @@ private:
   bool deviceLost_ = false;
   void checkDevice(HRESULT hr);
   long lastError_ = 0;
-  std::string diag_;
+  std::string diag_, gpuName_;
+  void openDisplay();
+  void closeDisplay();
+  LUID gpuLuid_{};           // the chip that draws
+  UINT displayAdapter_ = 0;  // the one the display is on, if it's another (see waitForVBlank)
+  UINT displaySource_ = 0;
+  bool displayAsked_ = false;
   bool tearing_ = false;
   UINT swapFlags_ = 0;
   IDXGIOutput* output_ = nullptr;

@@ -1,5 +1,5 @@
 SUPER MARIO ALL-STARS - PC, STEAM DECK, MAC & ANDROID PORT
-Version 1.2.1
+Version 1.2.2
 
 A native Windows, Linux (Steam Deck), macOS and Android version of Super Mario
 All-Stars (SNES), with true widescreen, simultaneous two-player co-op, a
@@ -9,6 +9,17 @@ and a music player.
 The four games: Super Mario Bros., Super Mario Bros.: The Lost Levels,
 Super Mario Bros. 2 and Super Mario Bros. 3 - and now Super Mario World too,
 from its own ROM (see SUPER MARIO WORLD below).
+
+New in 1.2.2:
+  - Android and Linux: the game keeps its speed on every screen (120 Hz
+    handhelds could run it too fast and unevenly).
+  - Android: less input lag (Options > Display > Reduce Input Lag) and music
+    packs picked from the app (Options > Audio > Add Music Pack).
+  - Windows: laptops with two graphics chips use the fast one; VSync and
+    Black Frame Insertion on G-SYNC / FreeSync displays; a lighter launcher.
+  - Widescreen Enemies: "Active, No Waiting".
+  - Super Mario Bros. 2: the player no longer hangs in the air after an
+    Autobomb's shot, or stands beside the platforms after a warp.
 
 New in 1.2:
   - Super Mario World: in widescreen, with two-player co-op, achievements,
@@ -73,6 +84,10 @@ Nintendo. Please do not ask for, or share, ROM files.
 =====================================================================
 
 Requirements: Windows 10 or 11 (64-bit), a graphics card with Direct3D 11.
+Laptops with two graphics chips: the game asks for the fast one; smas_port.log
+names the one in use ("graphics:"). To change it: Windows Settings > System >
+Display > Graphics. If the game is slow, turn off High Frame Rate (Options >
+Display) and the Slang Shader (Options > Graphics) first.
 Nothing else needs installing.
 
 1. Unzip the folder anywhere you like (not inside Program Files).
@@ -290,10 +305,13 @@ not stretched (Menu > Options > Display > Aspect Ratio; "Auto" fills your
 display). The status bars move to the screen edges.
 
   Widescreen Enemies: "Active In Full View" (enemies come in from the edges of
-  the wide picture and are active across it), "Original Timing" (enemies
-  behave exactly as in the 4:3 original) or "Active Except Castles" (active,
-  but the castles of Super Mario Bros. and The Lost Levels keep the original
-  timing, so their firebars can be run past as you remember).
+  the wide picture and are active across it; some wait a moment near the
+  edge, so you meet them where the original game has them), "Active, No
+  Waiting" (they walk straight in, and may be further along when you get to
+  them), "Original Timing" (enemies behave exactly as in the 4:3 original) or
+  "Active Except Castles" (active, but the castles of Super Mario Bros. and
+  The Lost Levels keep the original timing, so their firebars can be run past
+  as you remember).
 
 Some full-screen scenes (world maps, boss rooms, some rooms) stay 4:3 or are
 shown centred, as they were designed as a single screen.
@@ -303,6 +321,8 @@ shown centred, as they were designed as a single screen.
  MENU & OPTIONS (highlights)
 =====================================================================
 
+  Reduce Input Lag  Android, Options > Display (on by default): buttons reach
+                 the screen sooner. Turn it off if the picture stutters.
   Save states    9 slots for each game (choose the slot in the menu); F5
                  saves to it, F8 loads it.
   Rewind         hold Backspace / LT to go back about the last minute of play.
@@ -380,14 +400,20 @@ things, often downloaded separately:
   - an MSU-1 patch for Super Mario All-Stars (.bps or .ips), and
   - its music tracks (files named like sma_msu1-1.pcm, sma_msu1-2.pcm, ...).
 
-Put each pack in its own folder inside the "msu" folder:
+Android: Menu > Options > Audio > Add Music Pack. Choose the pack's .zip (or,
+if it's already unzipped, its folder) and it's copied into the app; if the
+patch is a separate download you're asked for that next. Unzip a .7z or .rar
+with a file manager first. Remove a Music Pack, on the same page on the
+launcher, frees the space again.
+
+Elsewhere, put each pack in its own folder inside the "msu" folder:
   Windows:    the "msu" folder next to SuperMarioAllStars.exe
               (Menu > Options > Audio > Open MSU-1 Folder opens it)
   Steam Deck: ~/.local/share/SuperMarioAllStars/msu
   Mac:        ~/Library/Application Support/SuperMarioAllStars/msu
               (Menu > Options > Audio > Open MSU-1 Folder opens it)
   Android:    Android/data/com.darhkfox.allstars/files/msu
-              (copy it in from a PC over USB)
+              (only if you'd rather copy it in from a PC over USB)
 
   msu/
     Deluxe/

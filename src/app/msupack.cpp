@@ -209,12 +209,8 @@ bool findMsuPack(const std::wstring& msuDir, const std::wstring& name, MsuPack& 
   return true;
 }
 
-int msuPackGame(const std::wstring& msuDir, const std::wstring& name) {
-  MsuPack pk;
-  std::vector<uint8_t> p;
-  const bool found = findMsuPack(msuDir, name, pk, nullptr) && readFile(pk.patch, p, 16u << 20);
-  const bool bps = found && p.size() >= 8 && std::equal(p.begin(), p.begin() + 4, "BPS1");
-  if (bps) {
+int msuPatchGame(const std::vector<uint8_t>& p) {
+  if (p.size() >= 8 && std::equal(p.begin(), p.begin() + 4, "BPS1")) {
     // (its source ROM's size: the first number)
     uint64_t v = 0, shift = 1;
     for (size_t at = 4; at < p.size() && at < 14; at++) {
@@ -225,11 +221,9 @@ int msuPackGame(const std::wstring& msuDir, const std::wstring& name) {
     }
     if (v == 0x80000) return 2;
     if (v >= 0x200000) return 1;
+    return 0;
   }
-  const std::wstring names = lower(name) + L" " + lower(pathName(pk.base));
-  if (names.find(L"smw") != std::wstring::npos || names.find(L"world") != std::wstring::npos) return 2;
-  if (names.find(L"sma") != std::wstring::npos || names.find(L"all") != std::wstring::npos) return 1;
-  if (found && !bps && p.size() >= 8 && std::equal(p.begin(), p.begin() + 5, "PATCH")) {
+  if (p.size() >= 8 && std::equal(p.begin(), p.begin() + 5, "PATCH")) {
     size_t at = 5, reach = 0;
     while (at + 5 <= p.size() && !(p[at] == 'E' && p[at + 1] == 'O' && p[at + 2] == 'F')) {
       const size_t off = (size_t)(p[at] << 16 | p[at + 1] << 8 | p[at + 2]);
@@ -248,6 +242,23 @@ int msuPackGame(const std::wstring& msuDir, const std::wstring& name) {
     if (reach && reach <= 0x100000) return 2;
   }
   return 0;
+}
+
+int msuPackGame(const std::wstring& msuDir, const std::wstring& name) {
+  MsuPack pk;
+  std::vector<uint8_t> p;
+  const bool found = findMsuPack(msuDir, name, pk, nullptr) && readFile(pk.patch, p, 16u << 20);
+  const int patch = found ? msuPatchGame(p) : 0;
+  if (patch && p[0] == 'B') return patch;  // (a BPS patch is sure of its ROM)
+  const std::wstring names = lower(name) + L" " + lower(pathName(pk.base));
+  if (names.find(L"smw") != std::wstring::npos || names.find(L"world") != std::wstring::npos) return 2;
+  if (names.find(L"sma") != std::wstring::npos || names.find(L"all") != std::wstring::npos) return 1;
+  return patch;
+}
+
+int msuTracksGame(const MsuPack& pk) {
+  const std::wstring n = lower(pathName(pk.base));
+  return n.find(L"smw") != std::wstring::npos ? 2 : n.find(L"sma") != std::wstring::npos ? 1 : 0;
 }
 
 bool overlayRomPatch(const std::vector<uint8_t>& plain, const std::vector<uint8_t>& patched,

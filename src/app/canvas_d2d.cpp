@@ -176,14 +176,22 @@ void D2DCanvas::text(const std::wstring& s, RectF r, float size, int weight, Col
   ctx_->DrawTextW(s.c_str(), (UINT32)s.size(), f, dr(r), brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
-float D2DCanvas::measure(const std::wstring& s, float size, int weight) {
-  IDWriteTextFormat* f = format(size, weight, kAlignLeading, kParaNear);
-  if (!f || s.empty()) return 0;
+float D2DCanvas::measure(const std::wstring& s, float size, int weight) { return width(s, size, weight, false); }
+
+float D2DCanvas::width(const std::wstring& s, float size, int weight, bool title) {
+  if (s.empty()) return 0;
+  const int key = title ? -1 : weight, isz = (int)std::lround(size * 4);  // (as format keeps them)
+  for (const Width& k : widths_)
+    if (k.size == isz && k.weight == key && k.s == s) return k.w;
+  IDWriteTextFormat* f = format(size, weight, kAlignLeading, kParaNear, title);
+  if (!f) return 0;
   IDWriteTextLayout* l = nullptr;
   if (FAILED(dw_->CreateTextLayout(s.c_str(), (UINT32)s.size(), f, 100000.0f, 1000.0f, &l)) || !l) return 0;
   DWRITE_TEXT_METRICS m{};
   l->GetMetrics(&m);
   l->Release();
+  if (widths_.size() >= 256) widths_.clear();
+  widths_.push_back({s, isz, key, m.widthIncludingTrailingWhitespace});
   return m.widthIncludingTrailingWhitespace;
 }
 
@@ -193,16 +201,7 @@ void D2DCanvas::titleText(const std::wstring& s, RectF r, float size, ColorF c, 
   ctx_->DrawTextW(s.c_str(), (UINT32)s.size(), f, dr(r), brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
-float D2DCanvas::measureTitle(const std::wstring& s, float size) {
-  IDWriteTextFormat* f = format(size, kWeightNormal, kAlignLeading, kParaNear, true);
-  if (!f || s.empty()) return 0;
-  IDWriteTextLayout* l = nullptr;
-  if (FAILED(dw_->CreateTextLayout(s.c_str(), (UINT32)s.size(), f, 100000.0f, 1000.0f, &l)) || !l) return 0;
-  DWRITE_TEXT_METRICS m{};
-  l->GetMetrics(&m);
-  l->Release();
-  return m.widthIncludingTrailingWhitespace;
-}
+float D2DCanvas::measureTitle(const std::wstring& s, float size) { return width(s, size, kWeightNormal, true); }
 
 void D2DCanvas::pushClip(RectF r) { ctx_->PushAxisAlignedClip(dr(r), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE); }
 void D2DCanvas::popClip() { ctx_->PopAxisAlignedClip(); }
@@ -215,6 +214,10 @@ int D2DCanvas::makeImage(int w, int h, bool alpha) {
   D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
       D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, alpha ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE));
   ctx_->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, props, &im.bmp);
+  return keepImage(im);
+}
+
+int D2DCanvas::keepImage(const Image& im) {
   for (size_t i = 0; i < images_.size(); i++)
     if (!images_[i].bmp) {
       images_[i] = im;
@@ -251,4 +254,32 @@ void D2DCanvas::freeImage(int image) {
   if (image < 1 || image > (int)images_.size() || !images_[image - 1].bmp) return;
   images_[image - 1].bmp->Release();
   images_[image - 1].bmp = nullptr;
+}
+
+int D2DCanvas::beginLayer(int w, int h) {
+  if (screen_ || w <= 0 || h <= 0) return 0;
+  ID2D1Bitmap1* b = nullptr;
+  const D2D1_BITMAP_PROPERTIES1 p = D2D1::BitmapProperties1(
+      D2D1_BITMAP_OPTIONS_TARGET, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+  ctx_->GetTarget(&screen_);
+  if (!screen_ || FAILED(ctx_->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, &p, &b)) || !b) {
+    if (screen_) screen_->Release();
+    screen_ = nullptr;
+    return 0;
+  }
+  ctx_->SetTarget(b);
+  ctx_->Clear(D2D1::ColorF(0, 0, 0, 0));
+  Image im;
+  im.bmp = b;
+  im.alpha = true;
+  im.w = w;
+  im.h = h;
+  return keepImage(im);
+}
+
+void D2DCanvas::endLayer() {
+  if (!screen_) return;
+  ctx_->SetTarget(screen_);
+  screen_->Release();
+  screen_ = nullptr;
 }

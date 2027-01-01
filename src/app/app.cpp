@@ -17,7 +17,7 @@
 #include "core/png.h"
 
 const wchar_t* kAppTitle = kSmwOnly ? L"Super Mario World" : L"Super Mario All-Stars";
-const char* kAppVersion = kSmwOnly ? "1.0" : "1.2.1";  // (Super Mario World on its own: its own numbering)
+const char* kAppVersion = kSmwOnly ? "1.0.1" : "1.2.2";  // (Super Mario World on its own: its own numbering)
 namespace {
 const char* kExpectedTitle = "SUPER MARIO ALL_STARS";
 constexpr uint32_t kKnownCrc = 0x925637c7;  // Super Mario All-Stars (USA)
@@ -639,7 +639,9 @@ std::string App::blackFramesNote() const {
   if (!cfg.blackFrames) return "";
   if (!cfg.vsync) return "needs VSync";
   char buf[48];
-  if (pacing.perFrame >= 2) snprintf(buf, sizeof buf, "%.0f Hz", pacing.hz);
+  if (pacing.perFrame >= 2 && !pacing.bfiOn && pacing.bfiHold > 0)
+    snprintf(buf, sizeof buf, "off: %.0f Hz isn't kept", pacing.hz);
+  else if (pacing.perFrame >= 2) snprintf(buf, sizeof buf, "%.0f Hz", pacing.hz);
   else snprintf(buf, sizeof buf, "needs 120 Hz (now %.0f)", pacing.hz);
   return buf;
 }
@@ -844,6 +846,7 @@ void App::applyConfig() {
     game->smwDouble = cfg.coopDouble;
     game->enemyRange = cfg.widescreenEnemies != 0;
     game->castleTiming = cfg.widescreenEnemies == 2;
+    game->enemyWait = cfg.widescreenEnemies != 3;
     game->setNesBrickBounce(cfg.nesBrickBounce);
     game->coop = cfg.coop;
     game->coopBubbles = cfg.coopBubbles;
@@ -996,9 +999,17 @@ void App::readPlayer(int p, uint16_t* out, double dt) {
   if (act[kActR]) v |= kPadR;
   if (act[kActStart]) v |= kPadStart;
   if (selectOut) v |= kPadSelect;
-  // no opposing directions
-  if ((v & kPadUp) && (v & kPadDown)) v &= ~(kPadUp | kPadDown);
-  if ((v & kPadLeft) && (v & kPadRight)) v &= ~(kPadLeft | kPadRight);
+  // No opposing directions, which no SNES pad can send: of two held at once (a
+  // thumb rolling over, a stick leaning the other way, two keys) the one
+  // pressed last. (Neither, the player stood still till one was let go.)
+  const uint16_t held = v;
+  for (uint16_t both : {(uint16_t)(kPadUp | kPadDown), (uint16_t)(kPadLeft | kPadRight)}) {
+    if ((v & both) != both) continue;
+    const uint16_t was = prevDirs[p] & both;
+    if (was != both) dirPick[p] = (uint16_t)((dirPick[p] & ~both) | (was ? both & ~was : 0));
+    v = (uint16_t)((v & ~both) | (dirPick[p] & both));
+  }
+  prevDirs[p] = held;
   *out = v;
 
   if (p == 0) {
@@ -1851,17 +1862,23 @@ std::shared_ptr<MenuPage> App::pageDisplay() {
                                         "clear where the play space ends."));
     std::vector<std::string> wideEnemies = {"Original Timing", "Active In Full View"};
     if (!kSmwOnly) wideEnemies.push_back("Active Except Castles");
+    wideEnemies.push_back("Active, No Waiting");
     pg.items.push_back(MenuItem::choice("Widescreen Enemies", wideEnemies,
-                                        [this]() { return kSmwOnly ? std::min(cfg.widescreenEnemies, 1) : cfg.widescreenEnemies; },
+                                        [this]() {  // (on its own, Super Mario World has no castles choice)
+                                          const int v = cfg.widescreenEnemies;
+                                          return !kSmwOnly ? v : v == 3 ? 2 : std::min(v, 1);
+                                        },
                                         [this](int v) {
-                                          cfg.widescreenEnemies = v;
+                                          cfg.widescreenEnemies = kSmwOnly && v == 2 ? 3 : v;
                                           applyConfig();
                                         },
-                                        kSmwOnly ? "Active: enemies spawn at the edge of the wide view and behave normally "
-                                                   "there. Original: identical to the 4:3 game."
-                                                 : "Active: enemies spawn at the edge of the wide view and behave normally "
-                                                   "there. Original: identical to the 4:3 game. Active Except Castles: "
-                                                   "firebars keep the original timing in SMB1's and The Lost Levels' castles."));
+                                        kSmwOnly ? "Active: enemies come in at the edge of the wide view, and wait there "
+                                                   "so you meet them where the 4:3 game has them. No Waiting: they walk "
+                                                   "straight in. Original: identical to the 4:3 game."
+                                                 : "Active: enemies come in at the edge of the wide view, and wait there "
+                                                   "so you meet them where the 4:3 game has them. No Waiting: they walk "
+                                                   "straight in. Except Castles: SMB1 and Lost Levels castles keep the "
+                                                   "original timing. Original: identical to 4:3."));
     pg.items.push_back(MenuItem::choice("Side Borders", {"Black", "Blurred Game", "Dark Frame"},
                                         [this]() { return cfg.pillarbox; }, [this](int v) { cfg.pillarbox = v; },
                                         "What fills the screen where the game has nothing to show (menus, 4:3)."));
@@ -1894,6 +1911,15 @@ std::shared_ptr<MenuPage> App::pageDisplay() {
              " in-between";
     };
     pg.items.push_back(hfr);
+#endif
+#ifdef __ANDROID__
+    MenuItem lag = MenuItem::toggle("Reduce Input Lag", [this]() { return cfg.lowLag ? 1 : 0; },
+                                    [this](int v) { cfg.lowLag = v != 0; },
+                                    "Buttons reach the screen sooner: no pictures wait in line for the display. Needs "
+                                    "a device with some time to spare. The time shown is from reading the buttons to "
+                                    "showing their picture. Turn it off if the picture stutters.");
+    lag.valueText = [this]() { return inputLagNote(); };
+    pg.items.push_back(lag);
 #endif
     pg.items.push_back(MenuItem::toggle("Show FPS", [this]() { return cfg.showFps ? 1 : 0; },
                                         [this](int v) { cfg.showFps = v; }));
@@ -2036,7 +2062,21 @@ std::shared_ptr<MenuPage> App::pageAudio() {
     // (a pack's patch is for one ROM: All-Stars' packs and Super Mario World's
     // are chosen apart, each in its game; both from the launcher)
     const std::vector<std::wstring> all = listMsuPacks(msuDir);
-    const bool forSmw = smwActive || (inLauncher && !smwRomData.empty()), forSmas = !smwActive;
+    const bool forSmw = kSmwOnly || smwActive || (inLauncher && !smwRomData.empty()), forSmas = !kSmwOnly && !smwActive;
+#ifdef __ANDROID__
+    // (its msu folder is out of reach of file managers: the rows below copy packs in)
+    const std::string noPacks = "Add Music Pack below copies one in: its tracks (.pcm) and its MSU-1 patch (.bps or .ips).",
+                      somePacks = "Add Music Pack below copies in another.", smwPacks = somePacks;
+    const std::string noSmwPacks = noPacks;
+#else
+    const std::string noPacks = "Put a pack in its own folder in the msu folder: its MSU-1 patch (.bps or .ips) and "
+                                "its tracks (.pcm), then come back here.",
+                      somePacks = "A pack is a folder in the msu folder: its MSU-1 patch (.bps or .ips) and tracks (.pcm).",
+                      smwPacks = "A pack is a folder in the msu folder: its MSU-1 patch (.bps or .ips, for the "
+                                 "Super Mario World ROM) and tracks (.pcm).",
+                      noSmwPacks = "Put a Super Mario World pack in its own folder in the msu folder: its MSU-1 patch "
+                                   "(.bps or .ips) and its tracks (.pcm), then come back here.";
+#endif
     if (forSmas) {
     auto packs = std::make_shared<std::vector<std::wstring>>();
     for (const auto& n : all)
@@ -2050,9 +2090,7 @@ std::shared_ptr<MenuPage> App::pageAudio() {
     else if (cfg.msuPack != msuLoaded)
       help = inLauncher ? "Starts when you next start a game. "
                         : "Choose Restart With This Pack below to hear it now (or it starts with your next game). ";
-    help += packs->empty() ? "Put a pack in its own folder in the msu folder: its MSU-1 patch (.bps or .ips) and "
-                             "its tracks (.pcm), then come back here."
-                           : "A pack is a folder in the msu folder: its MSU-1 patch (.bps or .ips) and tracks (.pcm).";
+    help += packs->empty() ? noPacks : somePacks;
     pg.items.push_back(MenuItem::choice(
         forSmw ? "All-Stars Music Pack" : "Music Pack", names,
         [this, packs]() {
@@ -2084,11 +2122,8 @@ std::shared_ptr<MenuPage> App::pageAudio() {
       if (smwActive && cfg.smwMsuPack == smwMsuLoaded) help = smwMsuStatus.empty() ? "" : smwMsuStatus + " ";
       else if (smwActive) help = "Choose Restart With This Pack below to hear it now. ";
       else if (!cfg.smwMsuPack.empty()) help = "Starts with Super Mario World. ";
-      help += packs->empty() ? "Put a Super Mario World pack in its own folder in the msu folder: its MSU-1 patch "
-                               "(.bps or .ips) and its tracks (.pcm), then come back here."
-                             : "A pack is a folder in the msu folder: its MSU-1 patch (.bps or .ips, for the "
-                               "Super Mario World ROM) and tracks (.pcm). Save states belong with the pack they "
-                               "were made with.";
+      help += packs->empty() ? noSmwPacks
+                             : smwPacks + " Save states belong with the pack they were made with.";
       pg.items.push_back(MenuItem::choice(
           forSmas ? "Super Mario World Music Pack" : "Music Pack", names,
           [this, packs]() {
@@ -2122,6 +2157,33 @@ std::shared_ptr<MenuPage> App::pageAudio() {
       makeDir(msuDir);
       openFolder(msuDir);
     }, "Where music packs go: one folder per pack."));
+#else
+    if (!msuAdding.empty()) {
+      MenuItem it = MenuItem::action("Stop Adding the Pack", [this]() { stopMsuAdd(); },
+                                     "The pack is being copied in. You can play meanwhile, but keep the app open.");
+      it.valueText = [this]() { return msuAdding; };
+      pg.items.push_back(it);
+    } else {
+      for (const bool smw : {false, true}) {
+        const std::wstring pack = smw ? cfg.smwMsuPack : cfg.msuPack;
+        MsuPack pk;
+        std::string err;
+        if (pack.empty() || !(smw ? forSmw : forSmas) || msuPackFits(pack, smw, pk, err) || !pk.tracks) continue;
+        pg.items.push_back(MenuItem::action("Choose Its Patch", [this, pack]() { addMsu(false, pack); },
+                                            narrow(pack) + " can't play: " + err + ". Choose its MSU-1 patch, a .bps "
+                                            "or .ips file, as it is or in its .zip."));
+      }
+      pg.items.push_back(MenuItem::action("Add Music Pack (Zip File)", [this]() { addMsu(false); },
+                                          "Choose the pack's .zip. If its MSU-1 patch is a separate download you'll be "
+                                          "asked for that next. The pack is copied into the app, so it needs the space."));
+      pg.items.push_back(MenuItem::action("Add Music Pack (Folder)", [this]() { addMsu(true); },
+                                          "For a pack that's already unzipped (unzip a .7z or .rar first): open the "
+                                          "folder with its tracks (.pcm) and tap Use This Folder. Android doesn't "
+                                          "allow the Download folder itself, only a folder in it."));
+      if (inLauncher && !all.empty())
+        pg.items.push_back(MenuItem::submenu("Remove a Music Pack", [this]() { menu.push(pageRemoveMsu()); },
+                                             "Deletes a pack from the app, to free up space."));
+    }
 #endif
   };
   return p;
@@ -2468,7 +2530,7 @@ void App::render() {
     if (menu.open()) menu.draw(video.width(), video.height(), menuAnim);
     char fpsText[32] = "";
     if (cfg.showFps) snprintf(fpsText, sizeof fpsText, "%.1f FPS", fps);
-    menu.drawOsd(video.width(), video.height(), fpsText);
+    menu.drawOsd(video.width(), video.height(), fpsText, msuAdding);
     // (black frame insertion: drawn, then covered, so the timers run on)
     if (blackFrame && uiCtx) uiCtx->fillRect(all, colorF(0, 0, 0, 1));
     video.endUi();
@@ -2547,7 +2609,7 @@ void App::render() {
   char fpsText[32] = "";
   if (cfg.showFps) snprintf(fpsText, sizeof fpsText, "%.1f FPS", fps);
   menu.drawOsd(video.width(), video.height(), fpsText,
-               rewinding ? "<< Rewind" : fastForward ? ">> Fast Forward" : loading ? "Loading..." : "");
+               rewinding ? "<< Rewind" : fastForward ? ">> Fast Forward" : loading ? "Loading..." : msuAdding);
   if (blackFrame && uiCtx) uiCtx->fillRect(all, colorF(0, 0, 0, 1));
   video.endUi();
 }

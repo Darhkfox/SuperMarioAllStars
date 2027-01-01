@@ -57,6 +57,13 @@ public:
   void forget() {
     for (Slot& e : slot) e.side = 0;
   }
+  // (Widescreen Enemies: Active, No Waiting. They come straight on then, as
+  // far along as the wide view had them sooner: some players would rather have
+  // that than see them wait at the edge, #56.)
+  void allow(bool on) {
+    if (!on) forget();  // (each frame: a save state can bring some back)
+    on_ = on;
+  }
   // Each frame, with the camera's X.
   void frame(int cam) {
     Camera& c = camera;
@@ -68,6 +75,7 @@ public:
   }
   void take(int s, int side, uint8_t id, int col) {
     slot[s] = Slot{};
+    if (!on_) return;
     slot[s].side = (int8_t)side;
     slot[s].id = id;
     slot[s].col = (int16_t)col;
@@ -171,4 +179,5 @@ private:
   static constexpr int kFall = 120;   // (frames, the longest fall waited for)
   uint8_t was_[kMaxVars] = {};
   int at_ = -1;
+  bool on_ = true;
 };

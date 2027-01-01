@@ -51,6 +51,7 @@ bool App::findRom(std::wstring* out, RomCheck accept) {
 
 void App::applyDisplayMode() {
   monitors = enumerateMonitors();
+  forgetVariable();
   // (Windows minimises a window that loses exclusive fullscreen: shown again
   // first, or it stays a black, minimised window)
   if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
@@ -243,7 +244,7 @@ bool App::init(HINSTANCE inst) {
     MessageBoxW(hwnd, L"Could not initialise Direct3D 11.", kAppTitle, MB_OK | MB_ICONERROR);
     return false;
   }
-  logf("video ok %dx%d", video.width(), video.height());
+  logf("video ok %dx%d, graphics: %s", video.width(), video.height(), video.gpuName().c_str());
   applySlang(true);
   input.init(hwnd);
   if (!audio.init(cfg.audioLatency)) menu.notify("Audio device unavailable");
@@ -340,6 +341,14 @@ static int lockedRefreshes(double hz) {
 //   others (e.g. 2,3,2,3,2 at 144 Hz).
 // * VSync off: a high-resolution timer presents one frame every 1/60.1 s
 //   immediately (G-SYNC / FreeSync displays then refresh at 60.1 Hz).
+// * VSync on, a G-SYNC / FreeSync display at work: its next refresh comes with
+//   the next picture, and a loop waiting for that refresh before it hands the
+//   picture over waits till the display gives up and repeats the last one, 20
+//   to 30 ms: 35 to 50 fps (#50, #20, #11). Found by just that (an ordinary
+//   display's next refresh is never further off than one refresh); from then
+//   on the timer paces it, and the picture is handed over with VSync (no
+//   tearing): a game frame a pass, or a pass per refresh at the display's
+//   fastest for what is made of refreshes (in-between pictures, black frames).
 void App::run() {
   timeBeginPeriod(1);
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);  // present promptly after the vblank
@@ -370,9 +379,12 @@ void App::run() {
            hz, pacing.perFrame);
     }
 
+    const bool variable = mode == kPaceVsync && pacing.variable;
+    const bool perRefresh = mode == kPaceVsync && (!variable || pacing.perFrame == 1 || hfrSubFrames() > 1 ||
+                                                   (cfg.blackFrames && pacing.perFrame >= 2));
     // The timer-paced mode waits for its slot here; VSync waits just before
     // presenting (below).
-    if (mode != kPaceVsync) {
+    if (mode != kPaceVsync || variable) {
       double wait = pacing.deadline - seconds();
       if (wait > 0.002 && timer) {
         LARGE_INTEGER due;
@@ -402,7 +414,10 @@ void App::run() {
     if (monTimer > 0.5) {
       monTimer = 0;
       MonitorInfo m = monitorForWindow(monitors, hwnd);
-      if (m.handle != mon.handle) video.refreshOutput();  // moved to another display
+      if (m.handle != mon.handle) {  // moved to another display
+        video.refreshOutput();
+        forgetVariable();
+      }
       mon = m;
       // Exclusive fullscreen lost or refused while still focused (Print
       // Screen's overlay takes the screen; the window keeps focus or gets it
@@ -414,8 +429,12 @@ void App::run() {
 
     // How many game frames are due.
     int frames = 0;
-    if (mode == kPaceVsync) {
+    if (perRefresh) {
       double rp = 1.0 / hz;
+      if (variable) {  // (the next pass a refresh on; at once if this one came late)
+        pacing.deadline += rp;
+        if (pacing.deadline < now) pacing.deadline = now;
+      }
       // Refreshes since the last pass. Each pass waits for a vertical blank:
       // the time since the last, rounded, at least one. (Counted from the
       // time with the remainder carried on, a remainder sitting at half a
@@ -488,7 +507,35 @@ void App::run() {
       // display with VSync on (the waits off the beat, game time from the
       // clock) went 0, 1, 2 refreshes a pass: black twice, a picture held,
       // the screen flashing (issue #20).
-      if (cfg.blackFrames && pacing.perFrame >= 2 && dt <= 0.25) {
+      // And only while the passes keep up with the display: pictures and
+      // blacks taking turns any slower are a flash the eye sees (#50: 51
+      // passes a second on a 120 Hz display), and with a game frame every
+      // second pass the game ran slow too. On after 60 passes in time; off
+      // once several in a short while aren't, for longer each time.
+      if (cfg.blackFrames && pacing.perFrame >= 2) {
+        // (late: a refresh missed; or all of them a little, as a
+        // variable-refresh display lets a slow computer's be)
+        const bool late = dt > 1.5 * rp;
+        if (pacing.bfiPass <= 0) pacing.bfiPass = rp;
+        pacing.bfiPass += (std::min(dt, 4 * rp) - pacing.bfiPass) / 30;
+        const bool slow = pacing.bfiPass > 1.06 * rp;
+        pacing.bfiSteady = late || slow ? 0 : pacing.bfiSteady + 1;
+        pacing.bfiLate = late ? pacing.bfiLate + 20 : std::max(0, pacing.bfiLate - 1);
+        if (pacing.bfiOn && (pacing.bfiLate > 60 || pacing.bfiPass > 1.12 * rp)) {
+          pacing.bfiOn = false;
+          pacing.bfiHold = std::clamp(pacing.bfiHold * 2, 5.0, 60.0);
+          pacing.bfiFrom = now + pacing.bfiHold;
+          logf("pacing: black frames off for %.0f s: the passes don't keep up with %.1f Hz", pacing.bfiHold, hz);
+        } else if (!pacing.bfiOn && pacing.bfiSteady >= 60 && now >= pacing.bfiFrom) {
+          pacing.bfiOn = true;
+          pacing.bfiLate = 0;
+        }
+      } else {
+        pacing.bfiOn = false;
+        pacing.bfiSteady = pacing.bfiLate = 0;
+        pacing.bfiFrom = pacing.bfiHold = pacing.bfiPass = 0;
+      }
+      if (pacing.bfiOn && dt <= 0.25) {
         pacing.bfiPhase = (pacing.bfiPhase + 1) % pacing.perFrame;
         frames = pacing.bfiPhase == 0 ? 1 : 0;
         pacing.vblanks = pacing.bfiPhase;  // (what blackFrame below reads)
@@ -564,7 +611,7 @@ void App::run() {
     // Black frame insertion: of the refreshes each game frame gets, the first
     // half show it and the rest are black (120 Hz: 1 + 1, 180 Hz: 1 + 2,
     // 240 Hz: 2 + 2), each picture lit as briefly as at 120 Hz.
-    blackFrame = cfg.blackFrames && mode == kPaceVsync && pacing.perFrame >= 2 &&
+    blackFrame = cfg.blackFrames && pacing.bfiOn && mode == kPaceVsync && pacing.perFrame >= 2 &&
                  pacing.vblanks >= std::max(1, pacing.perFrame / 2);
 
     if (cfg.pacingLog && test.runSeconds <= 0) {
@@ -643,17 +690,36 @@ void App::run() {
       continue;
     }
     render();
-    if (mode == kPaceVsync) {
+    if (variable) {
+      vblankWaited = true;  // (the timer waited: a refresh, or a frame, a pass)
+    } else if (mode == kPaceVsync) {
       // One pass per real display refresh, presented right at the vertical
       // blank. Present(1) alone is not enough: drivers can override vsync (the
       // loop then runs unthrottled and flips land mid-screen as tearing), so
       // the frame is ready before the blank and flipped as soon as it starts.
+      const double asked = seconds();
       vblankWaited = video.waitForVBlank();
+      const double waited = seconds() - asked;
       if (!vblankWaited) Sleep(std::max(1, (int)(1000 / hz) - 1));
+      // (longer than a refresh, a few times within 60: see above, run; or
+      // longer by far now and then, a picture ready just too late each time)
+      else if (waited > 1.5 / hz && waited > 1.0 / hz + 0.002) {
+        pacing.longWaits++;
+        if (waited > 2.2 / hz && waited > 1.0 / hz + 0.008) pacing.hugeWaits++;
+      }
+      if (pacing.longWaits >= 5 || pacing.hugeWaits >= 4) {
+        pacing.variable = true;
+        pacing.deadline = seconds();
+        pacing.accum = pacing.vbResidual = 0;
+        logf("pacing: the display waits for the next picture (variable refresh, %.1f Hz at most): paced by the clock", hz);
+      } else if (++pacing.waits % 60 == 0) {
+        pacing.longWaits = 0;
+        if (pacing.waits >= 1200) pacing.waits = pacing.hugeWaits = 0;
+      }
     }
     video.present(mode == kPaceVsync ? 1 : 0);
     // A hidden or minimised window is not throttled by the display: don't spin.
-    if (mode == kPaceVsync && dt < 0.25 / hz) Sleep(1);
+    if (mode == kPaceVsync && !variable && dt < 0.25 / hz) Sleep(1);
   }
   if (timer) CloseHandle(timer);
   timeEndPeriod(1);
@@ -672,6 +738,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ACTIVATE:
       if (a) {
         a->focused = LOWORD(wp) != WA_INACTIVE || a->at.on;
+        a->forgetVariable();
         if (!a->at.on) a->input.clearKeys();
         // Windows drops exclusive fullscreen on Alt+Tab; take it back when the
         // window is active again.
@@ -736,6 +803,7 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (a) {
         a->monitors = enumerateMonitors();
         a->video.refreshOutput();
+        a->forgetVariable();
       }
       break;
     case WM_ERASEBKGND:

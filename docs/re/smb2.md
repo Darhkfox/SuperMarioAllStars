@@ -26,7 +26,7 @@ Key bytes:
 | `$0775` | BGMODE shadow (written to `$2105` by the NMI at `$1192D1`). `2` = title/story, char select, Bonus Chance (all use offset-per-tile). `1` = normal areas, level card, game over, ending. `9` = mode 1 + BG3 priority, used in areas where `$0772 != 0` (caves and indoors). |
 | `$04ED` | Game-mode request, handled by `$118B31` and then cleared. `0` = in game, `1` = died with lives left (goes to char select), `2` = game over, `3` = level clear (Bonus Chance if `$062B > 0`, then next level; ending if `$0533 == $13`), `4` = warp. **V**: each value was poked in gameplay and the result seen. |
 | `$0050` | Player state. `7` = dying (**V**, poke → death). `8` = going through a door (poke shows the door animation). `4` = entering a jar (**C**, `$1287B0`). |
-| `$022B` | Pause-window step (1..5 while opening, `4` while open, `1,0,$FF,0` while closing). It is `0` in normal play. The warp screen also leaves it at `$FF`, so only trust it when `$0217 == $80`. |
+| `$022B` | Pause-window step (1..5 while opening, `4` while open, `1,0,$FF,0` while closing). It is `0` in normal play. The warp screen also leaves it at `$FF`, and it stays `$FF` in play until the next pause: paused = not 0 and not `$FF` (and `$0217 == $80`). |
 | `$0789` | Set to `1` once the Bonus Chance slot game has started (`$118E68`). It is `0` on the title screen. |
 
 Values measured from save states. The columns are `$0100 $0217 $0775 $0050 $022B $0789`:
@@ -47,7 +47,7 @@ Values measured from save states. The columns are `$0100 $0217 $0775 $0050 $022B
 **Recommended gameplay check for widescreen:** `$7FFF00==6 && $0100==$C0 && $0217==$80`. It is true
 in every level area, including pause and the death animation. It is false on every 4:3 screen
 listed above and during area loads, where `$0217` is 0 and the screen is force-blanked.
-Pause = the same check plus `$022B != 0`.
+Pause = the same check plus `$022B` neither 0 nor `$FF` (left by the warp screen).
 
 For exact screen IDs, hook the program counter at these routine entries (all in bank `$11`):
 
@@ -557,3 +557,14 @@ CHR and palettes are whatever is currently in VRAM/CGRAM. Animated tiles are upd
 The console looks at the column `(camera + $118) & ~15` ahead and `(camera - $20) & ~15` behind, the side the player moves towards. The wide range finds an enemy up to a margin's width sooner; till the console's column gets there it keeps to its start (`takeEarly` at `$12:9EE6`, the slot just filled; turns between `$12:9CC0`, before the object's timers count, and `$12:9CFD`): Shy Guys, Porcupos, Snifits, Ostros, Bob-ombs, running Ninjis, walking Pansers and Autobombs pace, Tweeters hop in place. What an area's start looks at (24 columns from camera - `$30`) is let go at once, as on the console. Birds, Flurries, Trouters, Sparks and the like are as they were.
 
 Per object, slot X: X `$29`/`$15`, X fraction `$0408`, X speed `$3D`, way `$6F` (1 right, 2 left), Y `$33`/`$1F`, Y fraction `$0412`, Y speed `$47`, collision `$5B` (bit 2: on the ground), timer `$86` (a Bob-omb's fuse: it stands still while held), carried `$A8`.
+
+## The Autobomb's shot corrupts memory (the game's own bug)
+
+`$12:D4FF` (after `JSR $B00D`, which has drawn the Autobomb) does `LDX $00 / DEC $33,X / DEC $33,X` to raise the shot 2 px,
+but `$00` is a screen height by then: it lowers byte `$33 + $00`, chosen by the Autobomb's height. Y `$90`: `$E3`; `$A0`: `$F3`
+(both harmless); `$7A-$7D`: `$CD/$CF` (the enemy list's address); **`$98/$99`: `$EB`**, 1 -> `$FF`. `$EB` is the index of every
+block look-up (`$13:F9EE`, `LDY $EB`), so all of them read as walls: the player hangs in the air for good (no walking, no
+jump, no fall; he turns and ducks), other walkers flip on the spot. Fired while falling off a step, any width. `onExec`
+skips the two DECs (`kAutobombShot`), and `frameStart` sets a `$EB` of `$FF` right (old save states). Autobombs (`$26`) are in two
+areas only: 4-1 area 1 (pages 2, 4, 6, 8) and 4-2 area 3 (page 1). No other enemy does this: every `LDX/LDY $00` in bank `$12` read, and all
+indexed writes of 1785 random runs over every area checked.

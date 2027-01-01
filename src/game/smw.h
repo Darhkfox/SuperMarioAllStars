@@ -19,6 +19,7 @@ public:
   bool bump = false;    // (option, Brothers Collide: co-op's brothers meet, see bumpFrame)
   bool bubble = true;   // (option, Bubbles: one left behind floats after the other, see bubbleFrame)
   bool doubleItems = false;  // (option, Double Items: a block's item out again once the first is taken, see doubleFrame; a midway gate's for both, see kMidway)
+  bool enemyWait = true;  // (enemies the wide view has early keep to their start till their time, see earlyLoad)
   void drawBubble(uint32_t* frame, int bright) const;  // (the bubble into a finished picture: see SmasGame::afterFrame)
   // Cheats (SmasGame's cheat bits 32-39, shifted down): applied each frame.
   void applyCheats(uint32_t mask);

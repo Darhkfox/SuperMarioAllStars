@@ -19,6 +19,7 @@
 #include <thread>
 #include "app/app.h"
 #include "app/edition.h"
+#include "app/refreshclock.h"
 #include "app/sys.h"
 #include "app/vkeys.h"
 #include "core/png.h"
@@ -26,13 +27,6 @@
 std::string g_fontDir;
 
 namespace {
-// Refreshes per game frame when the display rate is a whole multiple of the
-// game's 60.1 fps, else 0 (the Steam Deck LCD: 60 Hz; the OLED: 90 Hz).
-int lockedRefreshes(double hz) {
-  int k = (int)std::lround(hz / Snes::kFrameRate);
-  return k >= 1 && std::fabs(hz / k - Snes::kFrameRate) / Snes::kFrameRate < 0.025 ? k : 0;
-}
-
 // The folder the program is in (inside an AppImage: its usr/bin) and the one
 // the AppImage file itself is in (where a "roms" folder may be put beside it).
 std::string programDir() {
@@ -361,10 +355,8 @@ void App::shutdown() {
   SDL_Quit();
 }
 
-// One pass per display refresh (SDL_GL_SwapWindow waits for it, VSync). The
-// refresh rate is the median of recent intervals; on a whole multiple of the
-// game's 60.1 fps each game frame gets a steady number of refreshes, else the
-// game time owed decides.
+// One pass per display refresh (SDL_GL_SwapWindow waits for it, VSync); the
+// game frames due in each: RefreshClock.
 void App::run() {
   const Uint64 freq = SDL_GetPerformanceFrequency();
   Uint64 last = SDL_GetPerformanceCounter();
@@ -378,8 +370,9 @@ void App::run() {
     logf(ok ? "shot saved: %s" : "shot failed: %s", g_shotPath.c_str());
     running = false;
   };
-  float intervals[48] = {};
-  int nIntervals = 0;
+  RefreshClock clock(Snes::kFrameRate);
+  double reported = 0;  // (the display's refresh rate, asked for now and then: the window can move)
+  Uint64 askedAt = 0, paceLogged = 0;
   Uint64 statsAt = last;
   int swapSet = -1, swapGot = 0;  // (the swap interval set: follows cfg.vsync; and what the driver made of it)
   while (running) {
@@ -441,17 +434,11 @@ void App::run() {
     Uint64 now = SDL_GetPerformanceCounter();
     double dt = (double)(now - last) / freq;
     last = now;
-    intervals[nIntervals++ % 48] = (float)dt;
-    double hz = 60.0;
-    if (nIntervals >= 48) {
-      float d[48];
-      std::copy(intervals, intervals + 48, d);
-      std::nth_element(d, d + 24, d + 48);
-      if (d[24] > 0.002f) hz = 1.0 / d[24];
-    } else {
+    if (!askedAt || now - askedAt > freq) {
+      askedAt = now;
       SDL_DisplayMode m;
-      int di = SDL_GetWindowDisplayIndex(window);
-      if (SDL_GetCurrentDisplayMode(di < 0 ? 0 : di, &m) == 0 && m.refresh_rate > 0) hz = m.refresh_rate;
+      const int di = SDL_GetWindowDisplayIndex(window);
+      reported = SDL_GetCurrentDisplayMode(di < 0 ? 0 : di, &m) == 0 && m.refresh_rate > 0 ? m.refresh_rate : 0;
     }
     // (also after the GL context is made again, which sets it to 1. A driver
     // that won't wait for the display (its own setting, software drawing)
@@ -468,8 +455,10 @@ void App::run() {
       if (pacing.mode != kPaceTimer) {
         pacing = Pacing();
         pacing.mode = kPaceTimer;
+        clock.restart();
+        paceLogged = 0;
       }
-      pacing.hz = hz;
+      pacing.hz = reported > 0 ? reported : 60.0;
       pacing.accum += std::min(dt, 0.25);  // (a stall: resumed, not caught up)
       int frames = 0;
       while (pacing.accum >= period) {
@@ -484,35 +473,17 @@ void App::run() {
       if (wait > 0.002) SDL_Delay((Uint32)((wait - 0.001) * 1000.0));
       continue;
     }
-    if (pacing.mode != kPaceVsync || lockedRefreshes(hz) != pacing.perFrame) {
-      pacing = Pacing();
-      pacing.mode = kPaceVsync;
-      pacing.perFrame = lockedRefreshes(hz);
-      logf("pacing: %.2f Hz display, %d refreshes per frame (0 = uneven)", hz, pacing.perFrame);
-    }
-    pacing.hz = hz;
-    int frames = 0;
-    int vb = std::max(1, (int)std::lround(dt * hz));  // refreshes since the last pass
-    if (vb > 6) {  // stalled (a dialog, the window dragged): resume without fast-forwarding
-      vb = 0;
-      pacing.vblanks = 0;
-      pacing.accum = 0;
-      frames = 1;
-    }
-    if (pacing.perFrame) {
-      pacing.vblanks += vb;
-      while (pacing.vblanks >= pacing.perFrame) {
-        pacing.vblanks -= pacing.perFrame;
-        frames++;
-      }
-    } else {
-      pacing.accum += vb / hz;
-      while (pacing.accum >= period) {
-        pacing.accum -= period;
-        frames++;
+    const int frames = clock.pass(dt, reported);
+    pacing.mode = kPaceVsync;
+    pacing.hz = clock.hz();
+    if (clock.perFrame() != pacing.perFrame || !paceLogged) {
+      pacing.perFrame = clock.perFrame();
+      // (now and then: passes that come and go can switch it many times a minute)
+      if (!paceLogged || now - paceLogged > freq * 10) {
+        paceLogged = now;
+        logf("pacing: %.2f Hz (display %.2f), %d refreshes per frame (0 = uneven)", pacing.hz, reported, pacing.perFrame);
       }
     }
-    frames = std::min(frames, 3);
     frame(dt, frames);
     render();
     testShot();

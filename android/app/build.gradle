@@ -20,8 +20,8 @@ android {
         applicationId smwOnly ? 'com.darhkfox.marioworld' : 'com.darhkfox.allstars'
         minSdk 23
         targetSdk 34
-        versionCode smwOnly ? 1 : 5
-        versionName smwOnly ? '1.0' : '1.2.1'
+        versionCode smwOnly ? 2 : 6
+        versionName smwOnly ? '1.0.1' : '1.2.2'
         ndk {
             // phones (64-bit ARM) and the x86_64 emulator
             abiFilters 'arm64-v8a', 'x86_64'

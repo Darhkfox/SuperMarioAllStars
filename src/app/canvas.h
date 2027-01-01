@@ -70,6 +70,13 @@ public:
   virtual void updateImage(int image, const uint32_t* px, int stridePixels) = 0;
   virtual void drawImage(int image, RectF dst, float opacity, bool smooth) = 0;
   virtual void freeImage(int image) = 0;
+
+  // A picture made by drawing: what's drawn from beginLayer to endLayer goes
+  // to it (see-through at first) in place of the screen; drawn with drawImage
+  // after. For what's the same every time and slow to draw. 0: not here, draw
+  // it each time.
+  virtual int beginLayer(int /*w*/, int /*h*/) { return 0; }
+  virtual void endLayer() {}
 };
 
 // UTF-8 to UTF-16 (wchar_t: 16 bits on Windows, 32 elsewhere).

@@ -1,5 +1,5 @@
 SUPER MARIO WORLD - PC, STEAM DECK, MAC & ANDROID PORT
-Version 1.0
+Version 1.0.1
 
 A native Windows, Linux (Steam Deck), macOS and Android version of Super Mario
 World (SNES), with true widescreen, simultaneous two-player co-op, a launcher,
@@ -8,6 +8,16 @@ MSU-1 music packs.
 
 Made from the Super Mario All-Stars port (which also plays Super Mario
 World, beside the four All-Stars games).
+
+New in 1.0.1:
+  - Android and Linux: the game keeps its speed on every screen (120 Hz
+    handhelds could run it too fast and unevenly).
+  - Android: less input lag (Options > Display > Reduce Input Lag) and music
+    packs picked from the app (Options > Audio > Add Music Pack).
+  - Windows: laptops with two graphics chips use the fast one; VSync and
+    Black Frame Insertion on G-SYNC / FreeSync displays; a lighter launcher.
+  - Widescreen Enemies: "Active, No Waiting".
+  - Levels start sooner.
 
 
 =====================================================================
@@ -33,6 +43,10 @@ Nintendo. Please do not ask for, or share, ROM files.
 =====================================================================
 
 Requirements: Windows 10 or 11 (64-bit), a graphics card with Direct3D 11.
+Laptops with two graphics chips: the game asks for the fast one; smw_port.log
+names the one in use ("graphics:"). To change it: Windows Settings > System >
+Display > Graphics. If the game is slow, turn off High Frame Rate (Options >
+Display) and the Slang Shader (Options > Graphics) first.
 Nothing else needs installing.
 
 1. Unzip the folder anywhere you like (not inside Program Files).
@@ -200,8 +214,10 @@ stretched (Menu > Options > Display > Aspect Ratio; "Auto" fills your
 display). The status bar moves to the screen edges.
 
   Widescreen Enemies: "Active In Full View" (enemies come in from the edges of
-  the wide picture and are active across it) or "Original Timing" (enemies
-  behave exactly as in the 4:3 original).
+  the wide picture and are active across it; some wait a moment near the
+  edge, so you meet them where the original game has them), "Active, No
+  Waiting" (they walk straight in, and may be further along when you get to
+  them) or "Original Timing" (enemies behave exactly as in the 4:3 original).
   4:3 Autoscroll (Options > Gameplay, off by default): in levels that scroll
   by themselves the player can't run ahead past the original screen's right
   edge, so timed hazards meet him where they were made to.
@@ -214,6 +230,8 @@ centred, as they were designed as a single screen.
  MENU & OPTIONS (highlights)
 =====================================================================
 
+  Reduce Input Lag  Android, Options > Display (on by default): buttons reach
+                 the screen sooner. Turn it off if the picture stutters.
   Save states    9 slots (choose the slot in the menu); F5 saves to it, F8
                  loads it.
   Rewind         hold Backspace / LT to go back about the last minute of play.
@@ -251,7 +269,13 @@ MSU-1 music packs replace the music with CD-quality tracks. None are
 included. A pack is an MSU-1 patch for Super Mario World (USA) (.bps or .ips)
 and its music tracks (files named like smw_msu1-1.pcm, smw_msu1-2.pcm, ...).
 
-Put each pack in its own folder inside the "msu" folder:
+Android: Menu > Options > Audio > Add Music Pack. Choose the pack's .zip (or,
+if it's already unzipped, its folder) and it's copied into the app; if the
+patch is a separate download you're asked for that next. Unzip a .7z or .rar
+with a file manager first. Remove a Music Pack, on the same page on the
+launcher, frees the space again.
+
+Elsewhere, put each pack in its own folder inside the "msu" folder:
 
   Windows:    the "msu" folder next to SuperMarioWorld.exe
               (Menu > Options > Audio > Open MSU-1 Folder opens it)
@@ -259,7 +283,7 @@ Put each pack in its own folder inside the "msu" folder:
   Mac:        ~/Library/Application Support/SuperMarioWorld/msu
               (Menu > Options > Audio > Open MSU-1 Folder opens it)
   Android:    Android/data/com.darhkfox.marioworld/files/msu
-              (copy it in from a PC over USB)
+              (only if you'd rather copy it in from a PC over USB)
 
 Then choose it under Options > Audio > Music Pack. Don't patch your ROM
 yourself: the patch is applied as the game starts. Tracks a pack doesn't have

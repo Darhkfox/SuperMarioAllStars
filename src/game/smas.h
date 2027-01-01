@@ -86,6 +86,7 @@ public:
   bool smwBump = false;              // SMW co-op: the brothers meet (Brothers Collide, see SmwEngine::bumpFrame)
   bool smwDouble = false;            // SMW co-op: Double Items (see SmwEngine::doubleFrame)
   bool enemyRange = true;               // extend enemy activity to the widescreen view
+  bool enemyWait = true;                // ... those it has before the 4:3 game would waiting near their start (see earlyhold.h)
   bool castleTiming = false;            // but not in SMB1's and The Lost Levels' castles
   Smb1Engine* smb1Engine() { return game_ == GameId::SMBLL ? smbll_.get() : smb1_.get(); }  // (testing)
   bool coop = false;

@@ -115,6 +115,7 @@ void SmasGame::beforeFrame() {
     smwE_->bump = smwBump;
     smwE_->bubble = smwBubble;
     smwE_->doubleItems = smwDouble;
+    smwE_->enemyWait = enemyWait;
     smwE_->frameStart(reqExt_, enemyRange, hudAnchor);
     extL_ = smwE_->extL();
     extR_ = smwE_->extR();
@@ -162,6 +163,7 @@ void SmasGame::beforeFrame() {
   snes_.setCpuFast(coop && (game_ == GameId::SMB1 || game_ == GameId::SMBLL || game_ == GameId::SMB3));
   if (Smb1Engine* e = engine()) {
     e->castleTiming = castleTiming;
+    e->setEnemyWait(enemyWait);
     e->frameStart(reqExt_, enemyRange, hudAnchor);
     extL_ = e->extL();
     extR_ = e->extR();
@@ -169,6 +171,7 @@ void SmasGame::beforeFrame() {
   } else if (game_ == GameId::SMB2) {
     smb2_->dimWrap_ = dimWrap;
     smb2_->switchChars = smb2Switch;
+    smb2_->setEnemyWait(enemyWait);
     smb2_->frameStart(reqExt_, enemyRange, hudAnchor);
     extL_ = smb2_->extL();
     extR_ = smb2_->extR();
@@ -177,6 +180,7 @@ void SmasGame::beforeFrame() {
     if (!m.empty()) message_ = m;
   } else if (game_ == GameId::SMB3) {
     smb3_->dimWrap_ = dimWrap;
+    smb3_->setEnemyWait(enemyWait);
     smb3_->frameStart(reqExt_, enemyRange, hudAnchor);
     extL_ = smb3_->extL();
     extR_ = smb3_->extR();

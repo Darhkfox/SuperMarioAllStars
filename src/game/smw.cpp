@@ -819,7 +819,7 @@ void SmwEngine::earlyLoad() {
   const int x = snes_.cpu.r.x & 0xff;
   if (x >= 12) return;
   early_[x].side = 0;
-  if (!active_ || (ram(kLayout) & 1)) return;
+  if (!active_ || !enemyWait || (ram(kLayout) & 1)) return;
   const int col = ram(0x00e4 + x) | ram(0x14e0 + x) << 8, cam = ram16(kCamX);
   // (a level's start, $02:ACA1: all from 96 px behind the camera to 400 px on,
   // which the camera's own place moves along for; those past the 256 px's
@@ -860,7 +860,7 @@ void SmwEngine::earlyTurn(bool start) {
   const auto posX = [&]() { return at(kEX) | at(kEXHi) << 8; };
   if (start) {
     const uint8_t st = w[0x14c8 + x];
-    if (!active_ || w[0x161a + x] != e.idx || (st != 1 && st != 8)) {
+    if (!active_ || !enemyWait || w[0x161a + x] != e.idx || (st != 1 && st != 8)) {
       e.side = 0;
       return;
     }

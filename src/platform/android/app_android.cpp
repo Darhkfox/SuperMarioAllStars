@@ -8,10 +8,14 @@
 #include <jni.h>
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include "app/app.h"
 #include "app/edition.h"
+#include "app/msupack.h"
+#include "app/refreshclock.h"
 #include "app/sys.h"
 #include "app/vkeys.h"
+#include "platform/android/lowlag.h"
 
 namespace {
 // Calls a static method of SmasActivity (the SDL activity) through JNI.
@@ -39,6 +43,28 @@ void callActivityVoid(const char* name) {
   env->DeleteLocalRef(act);
 }
 
+LowLag g_lag;  // (kept over App: the display's surface is SDL's)
+
+std::string callActivityString(const char* name) {
+  JNIEnv* env = (JNIEnv*)SDL_AndroidGetJNIEnv();
+  jobject act = (jobject)SDL_AndroidGetActivity();
+  std::string out;
+  if (!env || !act) return out;
+  jclass cls = env->GetObjectClass(act);
+  if (jmethodID m = env->GetStaticMethodID(cls, name, "()Ljava/lang/String;"))
+    if (jstring r = (jstring)env->CallStaticObjectMethod(cls, m)) {
+      if (const char* c = env->GetStringUTFChars(r, nullptr)) {
+        out = c;
+        env->ReleaseStringUTFChars(r, c);
+      }
+      env->DeleteLocalRef(r);
+    }
+  env->ExceptionClear();
+  env->DeleteLocalRef(cls);
+  env->DeleteLocalRef(act);
+  return out;
+}
+
 // Tells Android the game runs at 60 fps (ANativeWindow_setFrameRate, Android
 // 11+), so a phone with an adaptive display can run it at 60 Hz or a multiple.
 void setFrameRate(SDL_Window* w) {
@@ -48,14 +74,6 @@ void setFrameRate(SDL_Window* w) {
   SDL_VERSION(&info.version);
   if (fn && w && SDL_GetWindowWMInfo(w, &info) && info.subsystem == SDL_SYSWM_ANDROID && info.info.android.window)
     fn(info.info.android.window, (float)Snes::kFrameRate, 1 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE */);
-}
-
-// Refreshes per game frame when the display rate is a whole multiple of the
-// game's 60.1 fps, else 0. (Phones' rates are 60, 90, 120 Hz and the like;
-// the measured one wanders a little.)
-int lockedRefreshes(double hz) {
-  int k = (int)std::lround(hz / Snes::kFrameRate);
-  return k >= 1 && std::fabs(hz / k - Snes::kFrameRate) / Snes::kFrameRate < 0.025 ? k : 0;
 }
 
 std::vector<std::wstring> romDirs(const std::wstring& data) {
@@ -130,6 +148,12 @@ void App::pickRom() {
   callActivityVoid("pickRoms");
 }
 
+// (Options > Display > Reduce Input Lag: what it comes to now)
+std::string App::inputLagNote() {
+  const double ms = g_lag.lagMs();
+  return ms > 0 ? std::to_string((int)std::lround(ms)) + " ms" + (g_lag.resting() ? " (no time to spare)" : "") : std::string();
+}
+
 // The picker runs over the app (paused meanwhile); when it closes, the copied
 // files are looked through at once.
 void App::pollPick() {
@@ -186,6 +210,193 @@ void App::pollArtPick() {
   menu.notify("Picture added", 2.5f);
 }
 
+// MSU-1 music packs chosen with the system picker (MsuImport.java copies them
+// into the msu folder on a thread of its own; pollMsuAdd waits for it): a pack
+// from a .zip or loose files, or from a folder; or, `pack` given, the patch for
+// one that has none.
+void App::addMsu(bool folder, const std::wstring& pack) {
+  if (!msuAdding.empty()) return;  // (one at a time)
+  JNIEnv* env = (JNIEnv*)SDL_AndroidGetJNIEnv();
+  jobject act = (jobject)SDL_AndroidGetActivity();
+  if (!env || !act) return;
+  makeDir(msuDir);
+  jclass cls = env->GetObjectClass(act);
+  if (jmethodID m = env->GetStaticMethodID(cls, "pickMsu", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V")) {
+    jstring d = env->NewStringUTF(narrow(msuDir).c_str()), k = env->NewStringUTF(folder ? "folder" : "files"),
+            p = env->NewStringUTF(narrow(pack).c_str());
+    env->CallStaticVoidMethod(cls, m, d, k, p);
+    env->DeleteLocalRef(d);
+    env->DeleteLocalRef(k);
+    env->DeleteLocalRef(p);
+    msuPicking = true;
+    msuPatchPick = !pack.empty();
+  }
+  env->ExceptionClear();
+  env->DeleteLocalRef(cls);
+  env->DeleteLocalRef(act);
+}
+
+void App::stopMsuAdd() { callActivityVoid("stopMsu"); }
+
+// Something to tell about it: a page of its own over the menu (it's more than
+// a line), or with the menu closed a notification.
+void App::msuTell(const std::string& title, const std::string& text) {
+  logf("music pack: %s %s", title.c_str(), text.c_str());
+  if (!menu.open()) {
+    menu.notify(title + ". " + text, 8.0f);
+    return;
+  }
+  auto p = std::make_shared<MenuPage>();
+  p->title = title;
+  p->items.push_back(MenuItem::action("OK", [this]() { menu.pop(); }, text));
+  menu.push(p);
+}
+
+// ... or to ask: the patch a pack needs.
+void App::msuAskPatch(const std::wstring& pack, const std::string& title, const std::string& text) {
+  logf("music pack %s: %s", narrow(pack).c_str(), text.c_str());
+  if (!menu.open()) {
+    menu.notify(title + ". See Options > Audio", 8.0f);
+    return;
+  }
+  auto p = std::make_shared<MenuPage>();
+  p->title = title;
+  p->items.push_back(MenuItem::action("Choose the Patch", [this, pack]() {
+    const std::wstring to = pack;  // (popping destroys this item)
+    menu.pop();
+    addMsu(false, to);
+  }, text));
+  p->items.push_back(MenuItem::action("Later", [this]() { menu.pop(); },
+                                      "The pack is kept. Options > Audio has Choose Its Patch while it's selected."));
+  menu.push(p);
+}
+
+void App::pollMsuAdd() {
+  if (!msuPicking || ++msuTick % 6) return;
+  const std::string r = callActivityString("pollMsu");
+  if (r.empty()) return;  // (the picker is open)
+  if (r[0] == '%') {
+    const bool first = msuAdding.empty();
+    msuAdding = "Adding " + (r.size() > 1 ? r.substr(1) + "%" : std::string("..."));
+    if (first) menu.refresh();  // (the Audio page: Stop in place of the pickers)
+    return;
+  }
+  msuPicking = false;
+  msuAdding.clear();
+  if (r[0] == 'e') msuTell(msuPatchPick ? "Patch not added" : "Music pack not added", r.substr(1));
+  else if (r[0] == 'p') msuAdded(widenUtf8(r.substr(1).c_str()));
+  menu.refresh();
+}
+
+// Has the pack all it needs, and is its patch for the ROM? (None yet: found out
+// when its game starts.)
+bool App::msuPackFits(const std::wstring& name, bool smw, MsuPack& pk, std::string& err) {
+  if (!findMsuPack(msuDir, name, pk, &err)) return false;
+  std::vector<uint8_t> rom = smw ? smwRomData : romData, patch;
+  if (rom.empty()) return true;
+  if ((rom.size() & 0x3ff) == 0x200) rom.erase(rom.begin(), rom.begin() + 0x200);
+  if (!readFile(pk.patch, patch, 16u << 20)) {
+    err = "its patch can't be read";
+    return false;
+  }
+  return applyRomPatch(patch, rom, &err);
+}
+
+// A pack (or its patch) is in the msu folder: checked, and chosen for its game.
+void App::msuAdded(const std::wstring& name) {
+  MsuPack pk;
+  std::string err;
+  findMsuPack(msuDir, name, pk, nullptr);
+  // (the tracks' names come first: a patch for the other game is a wrong pick)
+  const int named = msuTracksGame(pk), g = named ? named : msuPackGame(msuDir, name);
+  const bool smw = kSmwOnly || g == 2 || (g == 0 && smwActive);
+  bool ok = msuPackFits(name, smw, pk, err);
+  std::vector<uint8_t> patch;
+  if (ok && readFile(pk.patch, patch, 16u << 20) && msuPatchGame(patch) == (smw ? 1 : 2)) {
+    ok = false;  // (an IPS patch goes on any ROM: told by how far it reaches)
+    err = std::string("it's for ") + (smw ? "Super Mario All-Stars" : "Super Mario World");
+  }
+  const char* const what = smw ? "Super Mario World" : "Super Mario All-Stars";
+  if (kSmwOnly && g == 1) {
+    msuTell("That pack is for All-Stars", "Its music is for Super Mario All-Stars, so it can't play here. Remove a "
+            "Music Pack, on the same page, deletes it again.");
+    return;
+  }
+  // (chosen even if it has no patch yet: the page then says so, and has the picker for it)
+  (smw ? cfg.smwMsuPack : cfg.msuPack) = name;
+  if (smw) syncSmwMusic();
+  if (inLauncher && !smw) {
+    msuLoaded = L"?";  // (read again even if it was the one in use: its patch is new)
+    reloadForMsu();
+  }
+  cfg.save(configPath);
+  if (!ok && pk.patch.empty()) {
+    msuAskPatch(name, "Now its MSU-1 patch",
+                std::string("The tracks are in. An MSU-1 patch (.bps or .ips) makes the game play them, and this "
+                            "download has none: it's usually a separate one, for ") + what +
+                    ". Choose it as it is or in its .zip.");
+    return;
+  }
+  if (!ok) {
+    msuAskPatch(name, "That patch doesn't fit",
+                "It can't be used: " + err + ". Choose the MSU-1 patch made for " + what + " (USA).");
+    return;
+  }
+  const bool playing = !inLauncher && smw == smwActive;
+  logf("music pack added: %s, %s, %d tracks, patch %s", narrow(name).c_str(), what, pk.tracks, narrow(pk.patch).c_str());
+  msuTell("Music pack added",
+          narrow(name) + ": " + std::to_string(pk.tracks) + " tracks for " + what + ". " +
+              (playing ? "Choose Restart With This Pack to hear it now."
+               : smw && smwRomData.empty() ? "It plays once Super Mario World is on, which needs its own ROM."
+                                           : "It plays from the next time you start a game."));
+}
+
+// The packs, to delete one (they're big). From the launcher only: a game may
+// be playing from it.
+std::shared_ptr<MenuPage> App::pageRemoveMsu() {
+  auto p = std::make_shared<MenuPage>();
+  p->title = "Remove a Music Pack";
+  p->rebuild = [this](MenuPage& pg) {
+    namespace fs = std::filesystem;
+    pg.items.clear();
+    for (const std::wstring& n : listMsuPacks(msuDir)) {
+      std::vector<std::wstring> files;
+      uint64_t size = 0;
+      const std::wstring dir = pathJoin(msuDir, n);
+      listFiles(dir, files);
+      std::error_code ec;
+      for (const auto& f : files) {
+        const auto s = fs::file_size(narrow(pathJoin(dir, f)), ec);
+        if (!ec) size += s;
+      }
+      const std::string mb = std::to_string((size + (1u << 20) - 1) >> 20) + " MB";
+      MenuItem it = MenuItem::action(narrow(n), [this, n, mb]() {
+        menu.confirm("Delete this music pack?", [this, n]() {
+          if (n.empty() || n.find(L'/') != std::wstring::npos || n[0] == L'.') return;
+          if (cfg.msuPack == n) {
+            cfg.msuPack.clear();
+            reloadForMsu();  // (its files are closed first)
+          }
+          if (cfg.smwMsuPack == n) {
+            cfg.smwMsuPack.clear();
+            syncSmwMusic();
+          }
+          cfg.save(configPath);
+          std::error_code e;
+          fs::remove_all(narrow(pathJoin(msuDir, n)), e);
+          logf("music pack removed: %s%s", narrow(n).c_str(), e ? " (not all of it)" : "");
+          menu.notify(e ? "It couldn't be deleted" : "Music pack removed", 3.0f);
+          menu.refresh();
+        }, narrow(n) + " (" + mb + ")");
+      }, "Deletes the app's copy, to free up space. The file or folder you added it from isn't touched.");
+      it.valueText = [mb]() { return mb; };
+      pg.items.push_back(it);
+    }
+    if (pg.items.empty()) pg.items.push_back(MenuItem::info("No music packs", "Options > Audio adds one."));
+  };
+  return p;
+}
+
 // Taps and drags: on the launcher's cards and buttons, the menus' rows; the
 // on-screen pad's Menu button.
 void App::touchFrame() {
@@ -230,10 +441,11 @@ bool App::init() {
   saveDir = pathJoin(exeDir, L"saves");
   const char* external = SDL_AndroidGetExternalStoragePath();
   shotDir = pathJoin(external ? widenUtf8(external) : exeDir, L"screenshots");
-  msuDir = pathJoin(external ? widenUtf8(external) : exeDir, L"msu");  // (MSU-1 packs: copied in over USB)
+  msuDir = pathJoin(external ? widenUtf8(external) : exeDir, L"msu");  // (MSU-1 packs: Options > Audio, or over USB)
   patchDir = pathJoin(external ? widenUtf8(external) : exeDir, L"patches");  // (ROM patches: likewise)
   makeDir(saveDir);
   makeDir(pathJoin(exeDir, L"roms"));
+  callActivityVoid("tidyMsu");  // (a pack the app was closed in the middle of adding)
   if (!cfg.load(configPath)) cfg.save(configPath);
   if (kSmwOnly) cfg.smwEnabled = 1;
   cfg.vsync = true;
@@ -288,17 +500,17 @@ void App::shutdown() {
   SDL_Quit();
 }
 
-// One pass per display refresh (SDL_GL_SwapWindow waits for it). The refresh
-// rate is the median of recent intervals; on a whole multiple of the game's
-// 60.1 fps each game frame gets a steady number of refreshes, else the game
-// time owed decides.
+// One pass per display refresh (SDL_GL_SwapWindow waits for it); the game
+// frames due in each: RefreshClock.
 void App::run() {
   const Uint64 freq = SDL_GetPerformanceFrequency();
   Uint64 last = SDL_GetPerformanceCounter();
-  const double period = 1.0 / Snes::kFrameRate;
-  float intervals[48] = {};
-  int nIntervals = 0;
+  RefreshClock clock(Snes::kFrameRate);
+  double reported = 0;  // (the display's refresh rate, asked for now and then: it can change)
+  Uint64 askedAt = 0, paceLogged = 0;
   while (running) {
+    // (then the buttons, as late as they can be read)
+    g_lag.wait(cfg.lowLag, reported > 20 ? reported : clock.hz(), !inLauncher && game && game->levelLoading(), inLauncher);
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
       const float W = (float)video.width(), H = (float)video.height();
@@ -340,9 +552,8 @@ void App::run() {
           break;
         case SDL_APP_DIDENTERFOREGROUND:
           last = SDL_GetPerformanceCounter();
-          nIntervals = 0;
-          pacing.vblanks = 0;
-          pacing.accum = 0;
+          clock.restart();
+          askedAt = 0;
           audio.flush();
           setFrameRate(window);  // (the surface is new after a pause)
           break;
@@ -352,52 +563,52 @@ void App::run() {
     if (!running) break;
     pollPick();
     pollArtPick();
+    pollMsuAdd();
     Uint64 now = SDL_GetPerformanceCounter();
     double dt = (double)(now - last) / freq;
     last = now;
-    intervals[nIntervals++ % 48] = (float)dt;
-    double hz = 60.0;
-    if (nIntervals >= 48) {
-      float d[48];
-      std::copy(intervals, intervals + 48, d);
-      std::nth_element(d, d + 24, d + 48);
-      if (d[24] > 0.002f) hz = 1.0 / d[24];
-    } else {
-      SDL_DisplayMode m;
-      if (SDL_GetCurrentDisplayMode(0, &m) == 0 && m.refresh_rate > 0) hz = m.refresh_rate;
+    if (!askedAt || now - askedAt > freq) {
+      askedAt = now;
+      const jint mhz = callActivityInt("displayRate");
+      reported = mhz > 0 ? mhz / 1000.0 : 0;
     }
-    if (pacing.mode != kPaceVsync || lockedRefreshes(hz) != pacing.perFrame) {
-      pacing = Pacing();
-      pacing.mode = kPaceVsync;
-      pacing.perFrame = lockedRefreshes(hz);
-      logf("pacing: %.2f Hz display, %d refreshes per frame (0 = uneven)", hz, pacing.perFrame);
-    }
-    pacing.hz = hz;
-    int frames = 0;
-    int vb = std::max(1, (int)std::lround(dt * hz));  // refreshes since the last pass
-    if (vb > 6) {  // stalled: resume without fast-forwarding
-      vb = 0;
-      pacing.vblanks = 0;
-      pacing.accum = 0;
-      frames = 1;
-    }
-    if (pacing.perFrame) {
-      pacing.vblanks += vb;
-      while (pacing.vblanks >= pacing.perFrame) {
-        pacing.vblanks -= pacing.perFrame;
-        frames++;
-      }
-    } else {
-      pacing.accum += vb / hz;
-      while (pacing.accum >= period) {
-        pacing.accum -= period;
-        frames++;
+    const int frames = clock.pass(dt, reported);
+    pacing.mode = kPaceVsync;
+    pacing.hz = clock.hz();
+    if (clock.perFrame() != pacing.perFrame || !paceLogged) {
+      pacing.perFrame = clock.perFrame();
+      // (now and then: passes that come and go can switch it many times a minute)
+      if (!paceLogged || now - paceLogged > freq * 10) {
+        paceLogged = now;
+        logf("pacing: %.2f Hz (display %.2f), %d refreshes per frame (0 = uneven)", pacing.hz, reported, pacing.perFrame);
       }
     }
-    frames = std::min(frames, 3);
+    if (cfg.pacingLog) {  // (display.pacing_log: every 5 s, pictures and game frames a second, the longest pass)
+      pacing.logPasses++;
+      pacing.logFrames += frames;
+      pacing.dtHi = std::max(pacing.dtHi, dt);
+      pacing.vbSeen[dt < 0.012 ? 0 : dt < 0.024 ? 1 : dt < 0.05 ? 2 : 3]++;
+      const double t = (double)now / freq;
+      if (t - pacing.logAt >= 5) {
+        const double s = pacing.logAt > 0 ? t - pacing.logAt : 5;
+        logf("pacing: %.1f pictures, %.1f game frames a second (display %.1f Hz), longest pass %.0f ms; under 12 ms %d, "
+             "24 ms %d, 50 ms %d, over %d",
+             pacing.logPasses / s, pacing.logFrames / s, reported, pacing.dtHi * 1000, pacing.vbSeen[0],
+             pacing.vbSeen[1], pacing.vbSeen[2], pacing.vbSeen[3]);
+        logf("lag: buttons read to picture shown %.1f ms, %s (work %.1f ms, room %.1f)", g_lag.lagMs(),
+             g_lag.waiting() ? "waiting for the display" : g_lag.resting() ? "resting" : "not waiting", g_lag.workMs(),
+             g_lag.roomMs());
+        pacing.logAt = t;
+        pacing.logPasses = pacing.logFrames = 0;
+        pacing.dtHi = 0;
+        std::fill(pacing.vbSeen, pacing.vbSeen + 4, 0);
+      }
+    }
     frame(dt, frames);
     render();
+    g_lag.beforeSwap();
     video.present();
+    g_lag.afterSwap();
   }
 }
 

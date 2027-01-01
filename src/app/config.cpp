@@ -231,6 +231,7 @@ bool Config::load(const std::wstring& path) {
   getb("display.vsync", vsync);
   if (kv.count("display.sync")) vsync = atoi(kv["display.sync"].c_str()) == 0;  // older builds
   getb("display.show_fps", showFps);
+  getb("display.low_lag", lowLag);
   getb("display.black_frames", blackFrames);
   getb("display.high_frame_rate", highFrameRate);
   getb("display.pacing_log", pacingLog);
@@ -243,7 +244,7 @@ bool Config::load(const std::wstring& path) {
   getb("display.hud_anchor", hudAnchor);
   getb("display.dim_wrap", dimWrap);
   geti("display.pillarbox", pillarbox, 0, 2);
-  geti("display.widescreen_enemies", widescreenEnemies, 0, 2);
+  geti("display.widescreen_enemies", widescreenEnemies, 0, 3);
   getb("game.coop", coop);
   getb("game.nes_brick_bounce", nesBrickBounce);
   getb("game.smb2_switch", smb2Switch);
@@ -316,6 +317,9 @@ bool Config::save(const std::wstring& path) const {
   f << "scaling=" << scaling << "\n";
   f << "vsync=" << vsync << "\n";
   f << "show_fps=" << showFps << "\n";
+#ifdef __ANDROID__
+  f << "low_lag=" << lowLag << "\n";
+#endif
   f << "black_frames=" << blackFrames << "\n";
   f << "high_frame_rate=" << highFrameRate << "\n";
   if (pacingLog) f << "pacing_log=1\n";

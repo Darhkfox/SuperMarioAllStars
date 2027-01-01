@@ -4,6 +4,15 @@
 #include <cmath>
 #include <algorithm>
 
+// Laptops with two graphics chips: these, read by NVIDIA's and AMD's drivers,
+// ask for the fast one. Without them the game got the one built into the
+// processor, on which a CRT shader alone can take longer than a refresh. (The
+// player's own choice, in Windows' or the driver's settings, goes first.)
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+
 namespace {
 
 template <typename T>
@@ -244,6 +253,12 @@ bool Video::init(HWND hwnd) {
   dxgiDev->GetAdapter(&adapter);
   IDXGIFactory2* factory = nullptr;
   adapter->GetParent(__uuidof(IDXGIFactory2), (void**)&factory);
+  DXGI_ADAPTER_DESC ad{};
+  adapter->GetDesc(&ad);
+  char name[256];
+  snprintf(name, sizeof name, "%ls", ad.Description);
+  gpuName_ = name;
+  gpuLuid_ = ad.AdapterLuid;
   IDXGIFactory5* f5 = nullptr;
   if (SUCCEEDED(factory->QueryInterface(__uuidof(IDXGIFactory5), (void**)&f5))) {
     BOOL allow = FALSE;
@@ -418,7 +433,7 @@ void Video::checkDevice(HRESULT hr) {
 bool Video::setExclusive(bool on, HMONITOR monitor) {
   if (!swap_) return false;
   if (on == exclusive_) return true;
-  safeRelease(output_);
+  refreshOutput();
   if (on) {
     IDXGIOutput* target = nullptr;
     IDXGIDevice* dxgiDev = nullptr;
@@ -467,6 +482,7 @@ bool Video::setExclusive(bool on, HMONITOR monitor) {
 }
 
 void Video::shutdown() {
+  closeDisplay();
   if (swap_ && exclusive_) swap_->SetFullscreenState(FALSE, nullptr);
   exclusive_ = false;
   safeRelease(output_);
@@ -631,10 +647,77 @@ void Video::present(int syncInterval) {
   checkDevice(swap_->Present(syncInterval, flags));
 }
 
+// The display's own vertical blank, for a picture drawn by another graphics
+// chip than the one the display is on (a laptop's fast chip; a monitor plugged
+// into the mainboard). IDXGIOutput::WaitForVBlank doesn't know that display:
+// it returned a fixed 15.5 ms after each call, and the game missed one to six
+// refreshes a second. The kernel's call, from gdi32, takes the display by name.
+namespace {
+struct KmtOpenDisplay {  // D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME
+  WCHAR name[32];
+  UINT adapter;
+  LUID luid;
+  UINT source;
+};
+struct KmtWaitBlank {  // D3DKMT_WAITFORVERTICALBLANKEVENT
+  UINT adapter, device, source;
+};
+struct Kmt {
+  LONG(APIENTRY* open)(KmtOpenDisplay*) = nullptr;
+  LONG(APIENTRY* wait)(const KmtWaitBlank*) = nullptr;
+  LONG(APIENTRY* close)(const UINT*) = nullptr;
+  Kmt() {
+    if (HMODULE g = GetModuleHandleW(L"gdi32.dll")) {
+      open = (decltype(open))GetProcAddress(g, "D3DKMTOpenAdapterFromGdiDisplayName");
+      wait = (decltype(wait))GetProcAddress(g, "D3DKMTWaitForVerticalBlankEvent");
+      close = (decltype(close))GetProcAddress(g, "D3DKMTCloseAdapter");
+    }
+  }
+  bool ok() const { return open && wait && close; }
+};
+const Kmt& kmt() {
+  static const Kmt k;
+  return k;
+}
+}  // namespace
+
+void Video::closeDisplay() {
+  if (displayAdapter_ && kmt().ok()) kmt().close(&displayAdapter_);
+  displayAdapter_ = 0;
+  displayAsked_ = false;
+}
+
+void Video::openDisplay() {
+  displayAsked_ = true;
+  MONITORINFOEXW mi{};
+  mi.cbSize = sizeof mi;
+  if (!kmt().ok() || !GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi)) return;
+  KmtOpenDisplay o{};
+  wcsncpy_s(o.name, mi.szDevice, _TRUNCATE);
+  if (kmt().open(&o) < 0) return;
+  displayAdapter_ = o.adapter;
+  displaySource_ = o.source;
+  // (the chip that draws has the display: as ever)
+  if (o.luid.LowPart == gpuLuid_.LowPart && o.luid.HighPart == gpuLuid_.HighPart) {
+    closeDisplay();
+    displayAsked_ = true;
+  }
+}
+
 bool Video::waitForVBlank() {
   if (!swap_) return false;
+  if (!displayAsked_) openDisplay();
+  if (displayAdapter_) {
+    const KmtWaitBlank w{displayAdapter_, 0, displaySource_};
+    if (kmt().wait(&w) >= 0) return true;
+    closeDisplay();
+    displayAsked_ = true;  // (not asked again until the display changes)
+  }
   if (!output_ && FAILED(swap_->GetContainingOutput(&output_))) output_ = nullptr;
   return output_ && SUCCEEDED(output_->WaitForVBlank());
 }
 
-void Video::refreshOutput() { safeRelease(output_); }
+void Video::refreshOutput() {
+  safeRelease(output_);
+  closeDisplay();
+}

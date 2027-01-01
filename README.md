@@ -284,7 +284,8 @@ What each page holds:
 ## Custom soundtracks (MSU-1)
 
 The port plays MSU-1 music packs, the CD-quality soundtracks made for flash carts and emulators. None are included.
-Put each pack in its own folder in the `msu` folder (Windows: next to the exe; Steam Deck:
+On Android, Options > Audio > Add Music Pack copies one in from its `.zip` or folder, and asks for the patch if it's a
+separate download (`MsuImport.java`). Elsewhere, put each pack in its own folder in the `msu` folder (Windows: next to the exe; Steam Deck:
 `~/.local/share/SuperMarioAllStars/msu`; Android: `Android/data/com.darhkfox.allstars/files/msu`), with its
 MSU-1 patch (`.bps` or `.ips`, for the USA ROM without a copier header) and its tracks (`NAME-1.pcm`, `NAME-2.pcm`,
 ...), then choose it under Options > Audio > Music Pack. A pack without a patch can use one put in the `msu` folder
@@ -334,6 +335,9 @@ The games run at 60.1 frames per second. With VSync on, the frame loop waits on 
 vertical blank itself, so driver settings that force VSync off or use "Fast Sync" don't cause
 uneven frames. On 60, 120 or 240 Hz displays every frame lasts the same number of refreshes. With
 VSync off, frames are presented at the game's own rate, which is what G-SYNC / FreeSync displays want.
+A variable-refresh display with VSync on holds its next refresh back until it gets a picture, so waiting for
+that refresh first would stall both; such a display shows itself by waits longer than one refresh, and a timer
+paces the loop from then on.
 
 ## How widescreen works
 The port emulates the SNES hardware and renders each scanline wider than the original
@@ -345,7 +349,9 @@ The port emulates the SNES hardware and renders each scanline wider than the ori
 * the status bar is split and pinned to the screen edges;
 * sprites in the margins get correct 9-bit positions, and with *Widescreen Enemies:
   Active In Full View* enemies spawn just outside the wide view and stay active across
-  it, instead of popping in or freezing at the old 4:3 edges. What's in the margins then
+  it, instead of popping in or freezing at the old 4:3 edges. Those the wide view has sooner
+  than the 4:3 game wait near their start until its time comes, so the player meets them
+  where the console has them (*Active, No Waiting*: they come straight on). What's in the margins then
   behaves as on the screen: the games skip things for objects off their 4:3 screen, and
   those tests use the wide view instead (fireballs and kicked shells hit enemies there,
   enemies there fire, throw and spit, and their projectiles aren't erased at the old edge).

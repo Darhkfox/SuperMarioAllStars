@@ -66,6 +66,7 @@ struct Config {
   int scaling = 0;             // 0 fit, 1 integer, 2 stretch
   bool vsync = true;           // off: present at the game's own 60 fps (for G-SYNC / FreeSync)
   bool showFps = false;
+  bool lowLag = true;          // display.low_lag (Android): no pictures queued up before the display (see lowlag.h)
   bool blackFrames = false;    // black refreshes between the game's frames (120/180/240 Hz displays)
   bool pacingLog = false;      // display.pacing_log: frame pacing to the log every 2 s (diagnosis)
   bool highFrameRate = false;  // in-between pictures on the refreshes between the game's frames (90 Hz+ displays)
@@ -78,7 +79,7 @@ struct Config {
   bool hudAnchor = true;
   bool dimWrap = true;         // SMB2: dim the margins of areas that wrap round
   int pillarbox = 1;           // 0 black, 1 blurred game, 2 dark frame
-  int widescreenEnemies = 1;   // 1 = enemies active in full view, 2 = but not in SMB1 / LL castles
+  int widescreenEnemies = 1;   // 1 = enemies active in full view, 2 = but not in SMB1 / LL castles, 3 = and not waiting at the edge
   bool coop = false;           // SMB1, LL, SMB3: two players at once, Luigi on controller 2
   bool coopBubbles = true;     // co-op: one left behind (or back after a death, or asking: L / R) floats to the other in a bubble
   bool coopDouble = false;     // co-op: a block's power-up comes out twice, one for each brother

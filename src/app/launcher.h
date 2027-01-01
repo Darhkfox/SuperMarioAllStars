@@ -82,7 +82,7 @@ private:
   int drawTurn_ = 0;  // (whose turn it is of the cards not chosen to draw a picture: see runPreviews)
   Preview prev_[kSlots];
   bool haveRom_ = false, exact_ = true;
-  std::string romName_, version_ = "1.2.1";
+  std::string romName_, version_ = "1.2.2";
   const std::vector<uint8_t>* smwRom_ = nullptr;  // (Super Mario World's: kSmw's card)
   bool smwExact_ = true;
   std::string smwName_;
@@ -113,6 +113,10 @@ private:
   Canvas* canvas_ = nullptr;  // (the shapes' and pictures' canvas, and its epoch)
   unsigned epoch_ = 0;
   int floor_ = 0, star_ = 0;
+  // (the sky and the floor, or the player's picture; the title: drawn once
+  // and kept where the canvas can, see Canvas::beginLayer)
+  int backLayer_ = 0, titleLayer_ = 0;
+  float titleSize_ = 0;
   float bgW_ = 0, bgH_ = 0;
   void useCanvas(Canvas* cv);
   int logo_ = 0;  // (the Team RedTail logo's picture)

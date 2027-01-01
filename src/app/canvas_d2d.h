@@ -32,6 +32,8 @@ public:
   void updateImage(int image, const uint32_t* px, int stridePixels) override;
   void drawImage(int image, RectF dst, float opacity, bool smooth) override;
   void freeImage(int image) override;
+  int beginLayer(int w, int h) override;
+  void endLayer() override;
 
 private:
   ID2D1DeviceContext* ctx_ = nullptr;
@@ -52,6 +54,16 @@ private:
     int w = 0, h = 0;
   };
   std::vector<Image> images_;
+  int keepImage(const Image& im);
+  ID2D1Image* screen_ = nullptr;  // (drawing into a layer: where it was drawing to)
+  // (text widths asked for again every frame, each a layout to make: kept)
+  struct Width {
+    std::wstring s;
+    int size, weight;  // (weight -1: the title font)
+    float w;
+  };
+  std::vector<Width> widths_;
+  float width(const std::wstring& s, float size, int weight, bool title);
   ID2D1SolidColorBrush* brush(ColorF c);
   IDWriteTextFormat* format(float size, int weight, TextAlign a, ParaAlign p, bool title = false);
   IDWriteFontCollection* titleFonts_ = nullptr;  // (the title font's file, beside the exe)

@@ -12,12 +12,18 @@ class Smb2Engine {
 public:
   explicit Smb2Engine(Snes& snes);
 
+  void setEnemyWait(bool on) { early_.allow(on); }  // (see earlyhold.h)
   void frameStart(int want, bool active, bool hudAnchor);
   void markExec();           // install the exec hooks (spawn sweep and catch-up)
   bool onExec(uint32_t pc);  // exec hook dispatcher
   int extL() const { return extL_; }
   int extR() const { return extR_; }
   bool gameplay() const { return gameplay_; }
+  // The pause box: $022B is its opening, 1-5, 0 in play. $FF is none either:
+  // the last step of its closing, and what the warp screen leaves there until
+  // the next pause (taken for one, all sprites near an area's end were drawn
+  // off their places: 4-1's tower after 1-3's warp, a player's video).
+  bool paused() const { return gameplay_ && ram(0x022b) != 0 && ram(0x022b) != 0xff; }
   // The title and the story after it ($0100 = $40, $0217 = 0; the character
   // select and the card between levels have $0217 = 1, Bonus Chance $0789 =
   // 1): drawn as one 256 px picture, shown wide by SmasGame::pictureRemap.

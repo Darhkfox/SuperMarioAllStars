@@ -52,6 +52,7 @@ buttons held at that point; a `run` after them adds more frames.
 |---|---|
 | `trace PATH N [LO HI]` | log every CPU instruction for N frames (optionally only PCs in [LO,HI]); note: frame boundaries are at V=0, NMI runs at V=225 |
 | `watch LO HI PATH N` | log CPU writes to [LO,HI] (PC, value, scanline) for N frames |
+| `wset LO HI` | from now on note each (code address, address written) in [LO,HI] once, over any commands that follow; `wset out PATH` lists them |
 | `rwatch LO HI PATH N` | log CPU reads of [LO,HI] for N frames |
 | `vramlog PATH N [LO HI]` | log runs of VRAM word writes for N frames, with a camera value (see `camaddr`) |
 | `camaddr HI LO` | RAM addresses printed as `cam=` in vramlog (default 7E071A 7E071C) |

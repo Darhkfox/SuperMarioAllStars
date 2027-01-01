@@ -42,6 +42,8 @@ void Smb2Engine::frameStart(int want, bool active, bool hudAnchor) {
     endFrames_ = 0;
   }
   if (gameplay_ || black || ++endFrames_ > 600) endFade_ = false;
+  // (A state saved with the player hanging, see kAutobombShot: set right.)
+  if (gameplay_ && ram(0x00eb) == 0xff) snes_.wram[0x00eb] = 1;
   horizontal_ = ram(0x00eb) != 0;
   cam16_ = horizontal_ ? (ram(0x04bf) << 8 | ram(0x04c1)) : 0;
   if (gameplay_ && horizontal_) early_.frame(cam16_);
@@ -217,12 +219,21 @@ constexpr uint32_t kBirdoSpit = 0x12afb5;
 // A level enemy just put in its slot (X), its type and place set (LDA $90,X);
 // each object's turn, before its timers count (LDA $51,X), and after it (LDX $12).
 constexpr uint32_t kSpawned = 0x129ee6, kObjTurn = 0x129cc0, kObjDone = 0x129cfd;
+// An Autobomb's shot, raised 2 px ($12:D4FF: LDX $00 / DEC $33,X twice): the
+// routine before it ($12:B00D) has drawn the Autobomb, and $00 is no longer
+// the shot's slot but a screen height. The game's own slip: it lowers a byte
+// of its variables instead, which one by the Autobomb's height. Fired at Y $98
+// or $99, falling off a step, it's $EB (1: the area runs sideways): every look
+// at the level's blocks finds a wall then, and the player hangs where he is
+// for good (a player's video, 4-1; at $7A-$7D the enemy list's address). Past
+// the two DECs: the shots fly as they always have.
+constexpr uint32_t kAutobombShot = 0x12d501;
 }  // namespace
 
 void Smb2Engine::markExec() {
   for (uint32_t b : {0x000000u, 0x800000u})
     for (uint32_t pc : {kSweepStart, kSweepEnd, kSpawnCheck, kNearPlayer, kSpawnSlot, kSpawnFull, kGenerator, kGatePage, kWartCol, kWartCarry, kWartHigh, kWartParadeX, kParadeStarX, kAlbatossPlaced,
-                        kBeezoPlaced, kEdgePlaced, kEdgePlaced2, kBirdoSpit, kSpawned, kObjTurn, kObjDone})
+                        kBeezoPlaced, kEdgePlaced, kEdgePlaced2, kBirdoSpit, kSpawned, kObjTurn, kObjDone, kAutobombShot})
       snes_.markExec(pc | b, true);
 }
 
@@ -295,6 +306,10 @@ bool Smb2Engine::onExec(uint32_t pc) {
       else early_.after(o, slot);
     }
     return false;
+  }
+  if (pc == kAutobombShot) {
+    snes_.cpu.r.pc = (kAutobombShot + 4) & 0xffff;
+    return true;
   }
   if (pc == kSpawned) {
     takeEarly(snes_.cpu.r.x & 0xff);
@@ -745,7 +760,7 @@ void Smb2Engine::beginLine(Ppu& ppu, int row) {
   }
   // Paused: the undimmed cut-out of the dimmed screen (a window) goes with
   // the box (see placeHudSprites).
-  if (gameplay_ && ram(0x022b) != 0) ppu.winShift = ext_ - extL_;
+  if (paused()) ppu.winShift = ext_ - extL_;
   // Leaving an area, the last (dim) frame of the fade already has the next
   // area's number ($0534): the margins, drawn from its data, go black.
   if (row == 0) {
@@ -761,21 +776,21 @@ void Smb2Engine::beginLine(Ppu& ppu, int row) {
 
 // The sprites on screen now were placed last frame, for last frame's view:
 // the life meter (OAM #0 on, pinned to the display edge) trailed the view by
-// a frame while it moved at an area edge, and the pause box ($022B: its
-// opening, 0 when not paused) stayed at its 4:3 spot. Place them for this
+// a frame while it moved at an area edge, and the pause box (see paused)
+// stayed at its 4:3 spot. Place them for this
 // frame's view: the meter at the edge, the box centred. (Re-anchor HUD off:
 // the meter where it is on the 4:3 picture centred, as the status lines of
 // the other games. It went with the picture as the view shifted at an area
 // edge, sliding across the screen as the player walked from a door.)
 void Smb2Engine::placeHudSprites(Ppu& ppu) {
   int hearts = gameplay_ ? std::min(ram(0x04c4) + 2, 4) : 0;
-  bool paused = gameplay_ && ram(0x022b) != 0;
+  const bool box = paused();
   for (int i = 0; i < 128; i++) {
     bool set = false;
     if (i < hearts) {
       ppu.objTrueX[i] = (int16_t)(hudAnchor_ ? 8 - extL_ : 8 + ext_ - extL_);
       set = true;
-    } else if (paused) {
+    } else if (box) {
       int x9 = ppu.oam[i * 4] | ((ppu.oam[512 + (i >> 2)] >> ((i & 3) * 2)) & 1) << 8;
       if (x9 < 256) {
         ppu.objTrueX[i] = (int16_t)(x9 + ext_ - extL_);
@@ -1870,9 +1885,9 @@ void Smb2Engine::switchFrame() {
   const bool l = fresh & kPadL, r = fresh & kPadR;
   if (l == r) return;
   // In play only: walking about or climbing ($50: 0, 1; not lifting, in a door
-  // or a jar, dying, shrinking), not paused ($022B), nothing asked for ($04ED),
+  // or a jar, dying, shrinking), not paused, nothing asked for ($04ED),
   // the screen lit.
-  if (w[0x0050] > 1 || w[0x022b] || w[0x04ed] || snes_.ppu.forcedBlank() || snes_.ppu.brightness() < 15) return;
+  if (w[0x0050] > 1 || paused() || w[0x04ed] || snes_.ppu.forcedBlank() || snes_.ppu.brightness() < 15) return;
   // (Nor going dark in a doorway: his colours in use not his own, no star on.)
   if (!w[0x04e1] && !std::equal(w + 0x12d0, w + 0x12f0, w + 0x0c00)) return;
   int at = 0;

@@ -59,6 +59,7 @@ struct App {
   std::string smwLuigiStatus;  // what became of the player sprites patch, for its option
   bool smwLuigiOn = false;     // the SMW console runs with it
   std::wstring msuLoaded;  // the pack the console runs with (empty: none)
+  std::string msuAdding;   // (Android: a pack being copied in, how far; empty: none)
   std::string msuStatus;   // what became of the chosen pack, for the Audio page
   std::wstring msuBase;    // its tracks' path without "-N.pcm" (empty: none in use)
   std::wstring smwMsuLoaded;  // Super Mario World's console: the pack it runs with (cfg.smwMsuPack as it started)
@@ -121,9 +122,21 @@ struct App {
   void romsTaken(int kinds);  // (desktop Linux, macOS: ROMs copied in, used at once)
   void startChosen();         // (desktop Linux, macOS: startGame, at the start)
   void pollPick();
+  std::string inputLagNote();  // (Android)
   void pickArt(int card);  // a cover (card 0-4) or the background (-1) chosen with the system picker (Android)
   void pollArtPick();
   bool pickingArt = false;
+  // MSU-1 packs added with the system picker, and deleted (Android: see app_android.cpp)
+  void addMsu(bool folder, const std::wstring& pack = std::wstring());
+  void stopMsuAdd();
+  void pollMsuAdd();
+  void msuAdded(const std::wstring& name);
+  bool msuPackFits(const std::wstring& name, bool smw, struct MsuPack& pk, std::string& err);
+  void msuTell(const std::string& title, const std::string& text);
+  void msuAskPatch(const std::wstring& pack, const std::string& title, const std::string& text);
+  std::shared_ptr<MenuPage> pageRemoveMsu();
+  bool msuPicking = false, msuPatchPick = false;
+  int msuTick = 0;
   void touchFrame();  // taps and drags on the launcher and menus, the on-screen pad's buttons
 #endif
   Launcher::Action launcherTap = Launcher::kNone;  // (a card or button tapped or clicked: see frameLauncher)
@@ -139,6 +152,7 @@ struct App {
   // input state
   uint16_t padState[2] = {0, 0};
   uint16_t menuHeld[2] = {0, 0};  // (buttons held since the menu or launcher was up: kept from the game till let go, see updateInput)
+  uint16_t prevDirs[2] = {0, 0}, dirPick[2] = {0, 0};  // (two opposing directions held: the one pressed last, see readPlayer)
   bool prevAction[2][kActCount] = {};
   bool prevSelect[2] = {false, false};
   bool prevMenuBtn[2] = {false, false};
@@ -166,6 +180,12 @@ struct App {
     int nWin = 0;
     bool clockMode = false;         // game time from the clock: the refreshes counted drifted
     int bfiPhase = 0;               // black frame insertion: this pass's place in the frame's refreshes (see app_win)
+    bool bfiOn = false;             // ... and only while the passes keep up with the display
+    int bfiSteady = 0, bfiLate = 0;
+    double bfiPass = 0;             // (the passes' spacing, on average)
+    double bfiFrom = 0, bfiHold = 0;  // (off till then; the pause after the next time it's off)
+    bool variable = false;          // the display waits for the next picture (G-SYNC / FreeSync, VSync on): see app_win
+    int waits = 0, longWaits = 0, hugeWaits = 0;  // ... found by its waits, longer than a refresh
     unsigned logPresents = 0, logRefreshes = 0;
   } pacing;
   double fpsTimer = 0;
@@ -258,6 +278,12 @@ struct App {
   }                        // the chosen pack changed: the ROM again, outside a game
   void frameLauncher(double dt, int gameFrames);
   std::string blackFramesNote() const;
+  // (whether the display waits for the pictures, found anew: it may not in a
+  // window, in the background, or on another display)
+  void forgetVariable() {
+    pacing.variable = false;
+    pacing.waits = pacing.longWaits = pacing.hugeWaits = 0;
+  }
   void applyDisplayMode();
   void applyConfig();
   void applyLauncherArt(bool reload = false);  // the covers and background (see Launcher::setArt)

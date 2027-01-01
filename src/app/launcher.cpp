@@ -94,11 +94,13 @@ void Launcher::releaseGpu() {
     for (Preview& p : prev_)
       if (p.image) canvas_->freeImage(p.image);
     if (logo_) canvas_->freeImage(logo_);
+    if (backLayer_) canvas_->freeImage(backLayer_);
+    if (titleLayer_) canvas_->freeImage(titleLayer_);
     for (Art& a : cover_)
       if (a.image) canvas_->freeImage(a.image);
     if (bgArt_.image) canvas_->freeImage(bgArt_.image);
   }
-  floor_ = star_ = logo_ = 0;
+  floor_ = star_ = logo_ = backLayer_ = titleLayer_ = 0;
   for (Preview& p : prev_) p.image = 0;
   for (Art& a : cover_) a.image = 0;
   bgArt_.image = 0;
@@ -111,6 +113,7 @@ const char* Launcher::artName(int card) {
 }
 
 void Launcher::freeArt() {
+  releaseBackground();  // (the player's picture in it)
   for (Art* a : {&cover_[0], &cover_[1], &cover_[2], &cover_[3], &cover_[4], &cover_[5], &bgArt_}) {
     if (a->image && canvas_ && canvas_->epoch() == epoch_) canvas_->freeImage(a->image);
     *a = Art{};
@@ -159,7 +162,7 @@ int Launcher::artImage(Canvas* cv, Art& a) {
 void Launcher::useCanvas(Canvas* cv) {
   if (cv == canvas_ && cv && cv->epoch() == epoch_) return;
   if (canvas_ != cv || !cv || cv->epoch() != epoch_) {
-    floor_ = star_ = logo_ = 0;
+    floor_ = star_ = logo_ = backLayer_ = titleLayer_ = 0;
     for (Preview& p : prev_) p.image = 0;
     for (Art& a : cover_) a.image = 0;
     bgArt_.image = 0;
@@ -352,11 +355,22 @@ Launcher::Action Launcher::update(const MenuInput& in, float dt) {
 // (drawn here: no picture from the game).
 void Launcher::drawBackground(Menu& menu, float W, float H) {
   Canvas* cv = menu.canvas();
+  if (bgW_ != W || bgH_ != H) {  // (the floor fits the window)
+    releaseBackground();
+    bgW_ = W;
+    bgH_ = H;
+  }
+  const RectF all = rectF(0, 0, W, H);
   if (useBg_ && bgArt_.w > 0) {
     // The player's picture: filling the window (its middle, the rest cut
     // off; not stretched), darkened a little and shaded at the bottom, so
     // the title, cards and buttons read over anything.
+    if (backLayer_) {
+      cv->drawImage(backLayer_, all, 1.0f, false);
+      return;
+    }
     if (int img = artImage(cv, bgArt_)) {
+      backLayer_ = cv->beginLayer((int)W, (int)H);
       const float s = std::max(W / bgArt_.w, H / bgArt_.h), dw = bgArt_.w * s, dh = bgArt_.h * s;
       cv->fillRect(rectF(0, 0, W, H), argb(0xFF000000));
       cv->pushClip(rectF(0, 0, W, H));
@@ -374,17 +388,16 @@ void Launcher::drawBackground(Menu& menu, float W, float H) {
         float a = 1.0f - y / top;
         cv->fillRect(rectF(0, y, W, y + 2), colorF(0.0f, 0.0f, 0.03f, 0.7f * a * (2.0f - a) * 0.75f));
       }
+      if (backLayer_) {
+        cv->endLayer();
+        cv->drawImage(backLayer_, all, 1.0f, false);
+      }
       return;
     }
   }
   const float horizon = std::round(H * 0.6f);
   const ColorF skyTop = argb(0xFF070F2C), skyLow = argb(0xFF1D3B88), floorDark = argb(0xFF132A63),
                floorLight = argb(0xFF3459B2);
-  if (bgW_ != W || bgH_ != H) {  // (the floor fits the window)
-    releaseBackground();
-    bgW_ = W;
-    bgH_ = H;
-  }
   if (!floor_) {
     // Square tiles in perspective: a row at depth z (1 at the bottom edge)
     // is at y = horizon + (H - horizon) / z, a column edge X at
@@ -417,18 +430,25 @@ void Launcher::drawBackground(Menu& menu, float W, float H) {
     star_ = cv->makeShape(pts, {10});
   }
 
-  cv->fillGradient(rectF(0, 0, W, horizon), skyTop, skyLow);
-  cv->fillRect(rectF(0, horizon, W, H), floorDark);
-  if (floor_) cv->fillShape(floor_, floorLight);
-  // (the floor fades into the haze at the horizon)
-  const float fogEnd = horizon + (H - horizon) * 0.7f;
-  cv->fillGradient(rectF(0, horizon, W, fogEnd), skyLow, withA(skyLow, 0.0f));
-  // (shaded towards the bottom edge: the buttons and the hint stand clear of the tiles)
-  const float shade = H * 0.2f;
-  for (float y = H - shade; y < H; y += 2) {
-    float a = (y - (H - shade)) / shade;
-    cv->fillRect(rectF(0, y, W, y + 2), colorF(0.02f, 0.04f, 0.10f, 0.7f * a * a));
+  // (Kept as a picture: the floor's tiles and two thousand strips, drawn
+  // anew each refresh, were most of the launcher's work at 4K, #50.)
+  if (!backLayer_) {
+    backLayer_ = cv->beginLayer((int)W, (int)H);
+    cv->fillGradient(rectF(0, 0, W, horizon), skyTop, skyLow);
+    cv->fillRect(rectF(0, horizon, W, H), floorDark);
+    if (floor_) cv->fillShape(floor_, floorLight);
+    // (the floor fades into the haze at the horizon)
+    const float fogEnd = horizon + (H - horizon) * 0.7f;
+    cv->fillGradient(rectF(0, horizon, W, fogEnd), skyLow, withA(skyLow, 0.0f));
+    // (shaded towards the bottom edge: the buttons and the hint stand clear of the tiles)
+    const float shade = H * 0.2f;
+    for (float y = H - shade; y < H; y += 2) {
+      float a = (y - (H - shade)) / shade;
+      cv->fillRect(rectF(0, y, W, y + 2), colorF(0.02f, 0.04f, 0.10f, 0.7f * a * a));
+    }
+    if (backLayer_) cv->endLayer();
   }
+  if (backLayer_) cv->drawImage(backLayer_, all, 1.0f, false);
 
   // Stars: fixed places across the sky (the same at any size), each
   // twinkling at its own pace.
@@ -450,8 +470,11 @@ void Launcher::drawBackground(Menu& menu, float W, float H) {
 }
 
 void Launcher::releaseBackground() {
-  if (floor_ && canvas_ && canvas_->epoch() == epoch_) canvas_->freeShape(floor_);
-  floor_ = 0;
+  const bool here = canvas_ && canvas_->epoch() == epoch_;
+  if (floor_ && here) canvas_->freeShape(floor_);
+  if (backLayer_ && here) canvas_->freeImage(backLayer_);
+  if (titleLayer_ && here) canvas_->freeImage(titleLayer_);
+  floor_ = backLayer_ = titleLayer_ = 0;
 }
 
 void Launcher::draw(Menu& menu, int w, int h) {
@@ -524,7 +547,16 @@ void Launcher::draw(Menu& menu, int w, int h) {
     const ColorF outline = argb(0xFF0B1230), gold = argb(0xFFFFC425);
     float x = (W - tw) * 0.5f;
     int k = 0;
-    for (size_t i = 0; i < kTitle.size(); i++) {
+    // (ten shapes a letter: kept as a picture, like the background)
+    const int layerH = (int)std::ceil(ty0 + th + o * 5);
+    if (titleLayer_ && titleSize_ != tsize) {
+      cv->freeImage(titleLayer_);
+      titleLayer_ = 0;
+    }
+    const bool kept = titleLayer_ != 0;
+    if (!kept) titleLayer_ = cv->beginLayer((int)W, layerH);
+    titleSize_ = tsize;
+    for (size_t i = 0; i < kTitle.size() && !kept; i++) {
       const std::wstring ch(1, kTitle[i]);
       const float chw = cv->measureTitle(ch, tsize);
       if (kTitle[i] != L' ') {
@@ -539,6 +571,8 @@ void Launcher::draw(Menu& menu, int w, int h) {
       }
       x += chw;
     }
+    if (titleLayer_ && !kept) cv->endLayer();
+    if (titleLayer_) cv->drawImage(titleLayer_, rectF(0, 0, W, (float)layerH), 1.0f, false);
     ty0 += th;
   }
 #if defined(__APPLE__)
