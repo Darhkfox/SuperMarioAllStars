@@ -680,10 +680,13 @@ void Ppu::renderObj(int row, int x0, int x1) {
       if (tileBase & 0x100) adr += (objNameSel_ + 1) << 12;
       adr = (adr + fy) & 0x7fff;
       uint16_t w0 = vram[adr], w1 = vram[(adr + 8) & 0x7fff];
-      if (alt && (uint16_t)(adr - objAltTileBase) < objAltTileWords) {
-        w0 = objAltTiles[adr - objAltTileBase];
-        uint16_t a1 = (adr + 8) & 0x7fff;
-        if ((uint16_t)(a1 - objAltTileBase) < objAltTileWords) w1 = objAltTiles[a1 - objAltTileBase];
+      // (the offset as tested, 16 bits, and within the array whatever the words set)
+      constexpr uint16_t kAltWords = sizeof objAltTiles / sizeof objAltTiles[0];
+      const uint16_t a0 = (uint16_t)(adr - objAltTileBase);
+      if (alt && a0 < objAltTileWords && a0 < kAltWords) {
+        w0 = objAltTiles[a0];
+        const uint16_t a1 = (uint16_t)(((adr + 8) & 0x7fff) - objAltTileBase);
+        if (a1 < objAltTileWords && a1 < kAltWords) w1 = objAltTiles[a1];
       }
       for (int px = 0; px < 8; px++) {
         int x = tx + px;

@@ -1176,6 +1176,7 @@ bool Smb2Engine::openVertical() const {
 int Smb2Engine::openVerticalTile(int tx, int ty, int screenX, uint16_t* entry, bool oneScreen, int* keyOut) const {
   const uint8_t* w = snes_.wram;
   int base = 0x2000 + (ram(0x0534) & 0x0f) * 0xb00, pages = ram(0x0541) + 1;
+  if (pages > 10) return PpuHooks::kWideBlank;  // (no such area: past WRAM's end)
   int camY = ram(0x00ca) << 8 | ram(0x00cb);
   // (BG1's map row to the area's: BG1VOFS is the camera Y plus an offset, a
   // multiple of 16, that is $100 only near the area's top (2-3's lower
@@ -1668,7 +1669,8 @@ int Smb2Engine::jarTile(const Ppu& ppu, int layer, int tx, int ty, uint16_t* ent
   // repeated, what is joined to the screen's other edge (which meets it).
   int src = flip ? (d < 0 ? -1 - d : 63 - d) : ((d % 32) + 32) % 32;
   int side = (d < 0) == flip ? 0 : 1;
-  bool on = r < 28 && jarKeep_[layer][side][r][src];
+  // (Mirrored, the screen's own columns are 32-63 here: none kept.)
+  bool on = r < 28 && src < 32 && jarKeep_[layer][side][r][src];
   if (!on) {
     *entry = jarBlank_[layer];
     return PpuHooks::kWideEntry;
@@ -1715,7 +1717,8 @@ int Smb2Engine::openLayerTile(const Ppu& ppu, int layer, int tx, int ty, uint16_
     *entry = e ^ 0x4000;
     return PpuHooks::kWideEntry;
   }
-  if (!openKeep_[layer][side][ty & 63][src]) {
+  // (mirrored, the screen's own columns are 32-63 here: none kept)
+  if (src >= 32 || !openKeep_[layer][side][ty & 63][src]) {
     *entry = openBlank_[layer];
     return PpuHooks::kWideEntry;
   }

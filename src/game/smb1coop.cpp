@@ -965,7 +965,8 @@ void Smb1Engine::coopLoad(const uint8_t* p, size_t n) {
   q += 3;
   p2PrevAB_ = *q++;
   p2TileBase_ = (uint16_t)(q[0] | q[1] << 8);
-  p2TileWords_ = (uint16_t)(q[2] | q[3] << 8);
+  // (a state's count: no more than there are)
+  p2TileWords_ = (uint16_t)std::min<size_t>(q[2] | q[3] << 8, sizeof p2Tiles_ / sizeof p2Tiles_[0]);
   q += 4;
   for (uint16_t& v : p2Tiles_) {
     v = (uint16_t)(q[0] | q[1] << 8);

@@ -383,7 +383,10 @@ private:
   // from this copy, change on the same frame as the 4:3 picture.
   static constexpr int kTileMem = 15 * 0x1b0;
   uint8_t tileSnap_[2][kTileMem] = {};
-  int tileMeta(int off) const { return tileSnap_[0][off] | (tileSnap_[1][off] ? 0x100 : 0); }
+  int tileMeta(int off) const {  // (0 outside it: the level's width is the game's RAM, whatever it holds)
+    if (off < 0 || off >= kTileMem) return 0;
+    return tileSnap_[0][off] | (tileSnap_[1][off] ? 0x100 : 0);
+  }
   // past a level's ends, per row (27) and end: carried on by p (from o
   // columns in), or p = 0: mirrored (see planFill)
   static constexpr int kFillRows = 27, kFillCols = 8;

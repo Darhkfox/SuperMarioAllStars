@@ -4656,8 +4656,12 @@ void Smb3Engine::openWorldTo(int number, int ty, int txhi, int tx) {
   int sy = ram(0x0043 + p), scol = ram(0x0045 + p) * 16 + (ram(0x0047 + p) >> 4);
   int target = id(ty, txhi * 16 + (tx >> 4));
   std::vector<int> dist(kRows * kCols, -1);
-  std::vector<int> q{id(sy, scol)};
-  dist[q[0]] = 0;
+  std::vector<int> q;
+  if (target < 0 || target >= kRows * kCols) return;
+  if ((sy >> 4) < kRows && scol < kCols) {  // (off the map, as only a broken state has him: no route)
+    q.push_back(id(sy, scol));
+    dist[q[0]] = 0;
+  }
   for (size_t h = 0; h < q.size(); h++) {
     int n = q[h], y = (n / kCols) << 4, col = n % kCols;
     if (n == target) continue;  // (nothing beyond the chosen panel)

@@ -2345,6 +2345,9 @@ bool SmwEngine::coopLoad(const uint8_t* p, size_t size) {
     r.v(smokeX);
     r.v(minorKnown);
     r.v(minorX);
+    // (whole X's, 16 bits and a little: a broken state's would have nearestRel going for long)
+    for (int& x : smokeX) x = std::clamp(x, -0x20000, 0x20000);
+    for (int& x : minorX) x = std::clamp(x, -0x20000, 0x20000);
   }
   int carry2 = -1, bumpWait = 0, squash[2] = {};
   if (ver >= 9) {
@@ -2418,9 +2421,9 @@ bool SmwEngine::coopLoad(const uint8_t* p, size_t size) {
   std::memcpy(plat, &snes_.wram[0x1436], 4);
   if (ver >= 17) r.v(plat);
   if (!r.ok || n > kVarCount || rn > kRetryMax || xn < 0 || xn > kXtraOam || xsize < 0 || xsize > kXtraRegion * 4 ||
-      xst < -1 || xst + xsize > 0x100)
+      xst < -1 || xst > 0x100 - xsize)
     return false;
-  spareOwned_ = owned;
+  spareOwned_ = owned & 0x0fff;  // (12 slots)
   std::copy(early, early + 12, early_);
   std::fill(railN_, railN_ + 12, 0);  // (a rail's way back not kept: where it is, its start now)
   camSpeed_ = camSpeed;
