@@ -61,7 +61,7 @@ GLuint compile(GLenum type, const std::string& src) {
   return s;
 }
 
-GLuint link(const std::string& vs, const std::string& fs) {
+GLuint linkProgram(const std::string& vs, const std::string& fs) {
   GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, fs);
   if (!v || !f) return 0;
   GLuint p = glCreateProgram();
@@ -446,7 +446,7 @@ private:
 };
 
 bool GlesCanvas::create() {
-  prog_ = link(kOverlayVS, kOverlayFS);
+  prog_ = linkProgram(kOverlayVS, kOverlayFS);
   if (!prog_) return false;
   locScreen_ = glGetUniformLocation(prog_, "u_screen");
   locAtlas_ = glGetUniformLocation(prog_, "u_atlas");
@@ -949,7 +949,7 @@ bool Video::init(SDL_Window* window) {
   SDL_GL_MakeCurrent(window, (SDL_GLContext)gl_);
   SDL_GL_SetSwapInterval(1);
   SDL_GL_GetDrawableSize(window, &w_, &h_);
-  prog_ = link(kGameVS, kGameFS);
+  prog_ = linkProgram(kGameVS, kGameFS);
   if (!prog_) return false;
   const char* names[] = {"u_texP", "u_texL", "u_texSize", "u_outSize", "u_f0", "u_f1", "u_f2", "u_f3"};
   for (int i = 0; i < 8; i++) loc_[i] = glGetUniformLocation(prog_, names[i]);
